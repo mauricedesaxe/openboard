@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { cfpSchema } from "../../src/shared/cfps";
 
-import { mutate, reviewVersions, signIn } from "./support";
+import { mutate, reviewVersions, signIn, signedInUserId } from "./support";
 
 const idSchema = z.object({ id: z.string() });
 
@@ -71,6 +71,7 @@ test("keeps the report button clear of the bars pinned to the window's edge", as
     trackId: track.id,
     customAnswers: {},
   });
+  const draftOwnerUserId = await signedInUserId(page.request);
   const submit = (title: string) =>
     mutate(
       page.request,
@@ -80,6 +81,7 @@ test("keeps the report button clear of the bars pinned to the window's edge", as
         slug,
         cfpId: cfp.id,
         clientDraftId: crypto.randomUUID(),
+        draftOwnerUserId,
         proposedSpeakers: [{ name: "Robin Speaker", email }],
       },
       idSchema,

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useState } from "react";
 import { useNavigate, type NavigateOptions, type To } from "react-router";
 
-import type { SettledUser } from "./identity-scope";
+import type { SessionUser, SettledUser } from "./identity-scope";
 
 export type SignOutResult = { ok: true } | { ok: false; message: string };
 
@@ -10,7 +10,10 @@ export type Identity = {
    * Reads the session again; false when this person could not be opened.
    * `onConfirmed` runs before the signed-in app replaces the page.
    */
-  confirmSignedIn: (email: string, onConfirmed: () => void) => Promise<boolean>;
+  confirmSignedIn: (
+    email: string,
+    onConfirmed: (user: SessionUser) => void,
+  ) => Promise<boolean>;
   retry: () => void;
   signOut: () => Promise<SignOutResult>;
   signedOutByChoice: boolean;

@@ -74,7 +74,9 @@ test("keeps the applicant on the form until the file is saved", async ({
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.goto(`/events/${slug}/cfp`);
   await fillIdea(page, "Saved before leaving");
-  await reachOutlineQuestion(page, `browser-speaker-${suffix}@example.com`);
+  await reachOutlineQuestion(page, `browser-speaker-${suffix}@example.com`, {
+    signedOut: true,
+  });
 
   await page.evaluate(() => {
     const put = Object.getOwnPropertyDescriptor(
@@ -174,7 +176,11 @@ async function fillIdea(page: Page, title: string) {
   await page.getByLabel("Track").selectOption({ label: "Web systems" });
 }
 
-async function reachOutlineQuestion(page: Page, speakerEmail: string) {
+async function reachOutlineQuestion(
+  page: Page,
+  speakerEmail: string,
+  { signedOut = false } = {},
+) {
   await page.getByRole("button", { name: "Continue" }).click();
   await page
     .getByRole("textbox", { name: "Proposed speaker name" })
@@ -182,6 +188,7 @@ async function reachOutlineQuestion(page: Page, speakerEmail: string) {
   await page
     .getByRole("textbox", { name: "Proposed speaker email" })
     .fill(speakerEmail);
+  if (signedOut) await page.getByLabel("I’m the proposed speaker").check();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByLabel("Audience").selectOption("Experienced");
   await page

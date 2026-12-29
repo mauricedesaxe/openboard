@@ -1,6 +1,12 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
-import { mutate, query, reviewVersions, signIn } from "./support";
+import {
+  mutate,
+  query,
+  reviewVersions,
+  signIn,
+  signedInUserId,
+} from "./support";
 
 test.setTimeout(60_000);
 
@@ -72,6 +78,7 @@ test("publishes a working placement to every public agenda view", async ({
     slug,
     cfpId: cfp.id,
     clientDraftId: crypto.randomUUID(),
+    draftOwnerUserId: await signedInUserId(page.request),
     title: "A browser-built agenda",
     abstract: "This accepted program item proves the public browser workflow.",
     format: "Talk",
@@ -83,6 +90,7 @@ test("publishes a working placement to every public agenda view", async ({
     slug,
     cfpId: cfp.id,
     clientDraftId: crypto.randomUUID(),
+    draftOwnerUserId: await signedInUserId(page.request),
     title: "A second browser session",
     abstract:
       "This second accepted item creates and then resolves a room conflict.",
