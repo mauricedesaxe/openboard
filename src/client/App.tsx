@@ -316,7 +316,8 @@ function AuthenticatedApp({ user }: { user: SessionUser }) {
         </aside>
       )}
       <main className="workspace-main" inert={drawer.modal}>
-        <Routes>
+        {/* A new event gets new pages, so no draft, filter or Undo from the last event survives the switch. */}
+        <Routes key={eventSlugFromPath(location.pathname) ?? ""}>
           <Route index element={<EventIndex />} />
           <Route path="events/new" element={<CreateEventPage />} />
           <Route path="events/:slug" element={<EventPage />} />
