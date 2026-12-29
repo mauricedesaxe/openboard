@@ -16,7 +16,7 @@ import {
   type CustomField,
 } from "../../shared/cfps";
 import type { UserId } from "../../shared/events";
-import type { StoredFileId } from "../../shared/files";
+import { acceptsContentType, type StoredFileId } from "../../shared/files";
 import {
   proposalAnswersSchema,
   submissionSchema,
@@ -34,6 +34,7 @@ import {
 } from "../communications/repository";
 import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   cfps,
   communications,
@@ -264,7 +265,7 @@ export async function submitProposal(
         .where(and(eq(cfps.id, input.cfpId), isNull(cfps.structureLockedAt))),
     ]);
   } catch (error: unknown) {
-    if (String(error).includes("stale_cfp")) {
+    if (databaseErrorText(error).includes("stale_cfp")) {
       const latest = await validateProposal(
         database,
         input.slug,
@@ -273,7 +274,7 @@ export async function submitProposal(
       );
       return latest.ok ? { ok: false, error: "cfp_changed" } : latest;
     }
-    if (String(error).includes("UNIQUE constraint failed")) {
+    if (databaseErrorText(error).includes("UNIQUE constraint failed")) {
       const [raced] = await database
         .select({ id: submissions.id })
         .from(submissions)
@@ -710,7 +711,7 @@ export async function updateOwnSubmission(
       return { ok: false, error: "submission_closed" };
     }
   } catch (error: unknown) {
-    if (String(error).includes("submission_closed")) {
+    if (databaseErrorText(error).includes("submission_closed")) {
       const latest = await findSubmissionWriteState(
         database,
         ownerUserId,
@@ -1045,7 +1046,7 @@ export async function uploadProposalFile(
   );
   if (
     field?.type !== "file" ||
-    !acceptedContentType(field.acceptedTypes, input.contentType)
+    !acceptsContentType(field.acceptedTypes, input.contentType)
   ) {
     return { ok: false, error: "invalid_file" };
   }
@@ -1057,7 +1058,7 @@ export async function uploadProposalFile(
     input,
     (bytes, contentType) =>
       bytes.byteLength <= field.maxSizeMb * 1_000_000 &&
-      acceptedContentType(field.acceptedTypes, contentType) &&
+      acceptsContentType(field.acceptedTypes, contentType) &&
       matchesStoredFileContentType(bytes, contentType),
   );
   if (!stored.ok) return { ok: false, error: "invalid_file" };
@@ -1217,7 +1218,7 @@ function validFileAnswer(
   if (!file) return !field.required;
   return (
     file.sizeBytes <= field.maxSizeMb * 1_000_000 &&
-    acceptedContentType(field.acceptedTypes, file.contentType)
+    acceptsContentType(field.acceptedTypes, file.contentType)
   );
 }
 
@@ -1354,15 +1355,6 @@ function storedFileValue(file: {
     id: file.id as StoredFileId,
     url: `/api/submission-files/${file.id}`,
   };
-}
-
-function acceptedContentType(acceptedTypes: string[], contentType: string) {
-  const normalized = contentType.toLowerCase();
-  return acceptedTypes.some(
-    (accepted) =>
-      accepted === normalized ||
-      (accepted.endsWith("/*") && normalized.startsWith(accepted.slice(0, -1))),
-  );
 }
 
 function isPublished(status: typeof decisions.$inferSelect.status): boolean {

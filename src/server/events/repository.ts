@@ -10,6 +10,7 @@ import type {
 } from "../../shared/events";
 import { defaultCommunicationTemplateValues } from "../communications/repository";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   agendas,
   communicationTemplates,
@@ -72,7 +73,9 @@ export async function createEvent(
         .values(defaultCommunicationTemplateValues(id, now)),
     ]);
   } catch (error: unknown) {
-    if (String(error).includes("UNIQUE constraint failed: events.slug")) {
+    if (
+      databaseErrorText(error).includes("UNIQUE constraint failed: events.slug")
+    ) {
       return { ok: false, error: "duplicate_slug" };
     }
 
