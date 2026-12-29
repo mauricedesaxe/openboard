@@ -357,24 +357,20 @@ function attention(
 }
 
 function cfpStatus(cfp: OrganizerState["cfp"]) {
+  const card = { key: "cfp", label: "CFP", href: ORGANIZER_CFP_AREA };
   const current = cfp?.open ?? cfp?.draft;
+  if (!current) {
+    return { ...card, value: "Not configured", detail: "No proposal form" };
+  }
+  const { deadline, publicationStatus } = current;
+  if (publicationStatus === "closed") {
+    return { ...card, value: "Closed", detail: "Closed", deadline };
+  }
   return {
-    key: "cfp",
-    label: "CFP",
-    value: current
-      ? cfp?.open
-        ? cfp.open.publicationStatus === "closed"
-          ? "Closed"
-          : "Open"
-        : "Draft"
-      : "Not configured",
-    detail: current
-      ? current.publicationStatus === "closed"
-        ? "Closed"
-        : "Deadline"
-      : "No proposal form",
-    deadline: current?.deadline,
-    href: ORGANIZER_CFP_AREA,
+    ...card,
+    value: publicationStatus === "open" ? "Open" : "Draft",
+    detail: "Deadline",
+    deadline,
   };
 }
 
