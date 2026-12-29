@@ -22,13 +22,19 @@ export const submissionSpeakerIdSchema = z
   .transform((value) => value as SubmissionSpeakerId);
 
 export const proposedSpeakerInputSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  email: z.email().transform((email) => email.trim().toLowerCase()),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Enter at least 2 characters.")
+    .max(120, "Enter no more than 120 characters."),
+  email: z
+    .email("Enter a complete email address.")
+    .transform((email) => email.trim().toLowerCase()),
 });
 
 export const proposalAnswersSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_]*$/),
-  z.string().max(20_000),
+  z.string().max(20_000, "Enter no more than 20,000 characters."),
 );
 
 export const proposalFileAnswersSchema = z.record(
@@ -36,11 +42,24 @@ export const proposalFileAnswersSchema = z.record(
   storedFileIdSchema,
 );
 
+const trackIdSchema = z.uuid("Choose a track.").transform(
+  // Only names the kind of id; submitting checks that the track exists.
+  (value) => value as TrackId,
+);
+
 export const proposalContentSchema = z.object({
-  title: z.string().trim().min(2).max(200),
-  abstract: z.string().trim().min(10).max(10_000),
-  format: z.string().trim().min(1).max(80),
-  trackId: z.uuid().transform((value) => value as TrackId),
+  title: z
+    .string()
+    .trim()
+    .min(2, "Enter at least 2 characters.")
+    .max(200, "Enter no more than 200 characters."),
+  abstract: z
+    .string()
+    .trim()
+    .min(10, "Enter at least 10 characters.")
+    .max(10_000, "Enter no more than 10,000 characters."),
+  format: z.string().trim().min(1, "Choose a format.").max(80),
+  trackId: trackIdSchema,
   proposedSpeakers: z
     .array(proposedSpeakerInputSchema)
     .min(1)
@@ -102,6 +121,27 @@ const proposalFormReviewSchema = z.object({
 
 export type ProposalFormReview = z.infer<typeof proposalFormReviewSchema>;
 
+const confirmedFileSchema = z.object({
+  uploadId: z.uuid(),
+  fileName: z.string(),
+});
+
+/**
+ * The applicant's last word on one file question. It is saved beside the
+ * answers, apart from the bytes, so a reload can tell a lost file from none.
+ */
+export const fileChoiceSchema = z.discriminatedUnion("status", [
+  confirmedFileSchema.extend({ status: z.literal("confirmed") }),
+  z.object({
+    status: z.literal("unresolved"),
+    fileName: z.string(),
+    reason: z.enum(["type", "size", "content", "unreadable", "missing"]),
+    previous: confirmedFileSchema.optional(),
+  }),
+]);
+
+export type FileChoice = z.infer<typeof fileChoiceSchema>;
+
 export const proposalDraftSchema = z.object({
   clientDraftId: z.uuid(),
   submitAfterSignIn: z.boolean().default(false),
@@ -130,6 +170,8 @@ export const proposalDraftSchema = z.object({
   }),
   customAnswers: z.record(z.string(), z.string()),
   fileAnswers: proposalFileAnswersSchema.default({}),
+  // Absent only in drafts saved before choices were recorded.
+  fileChoices: z.record(z.string(), fileChoiceSchema).optional(),
 });
 
 export type ProposalDraft = z.infer<typeof proposalDraftSchema>;

@@ -1,7 +1,10 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import type { UserId } from "../../shared/events";
-import type { StoredFileId } from "../../shared/files";
+import {
+  matchesStoredFileContentType,
+  type StoredFileId,
+} from "../../shared/files";
 import {
   speakerProfileSchema,
   type SaveSpeakerProfileInput,
@@ -13,11 +16,7 @@ import {
   storedFiles,
   submissionSpeakers,
 } from "../database/schema";
-import {
-  compensateStoredFile,
-  matchesStoredFileContentType,
-  putStoredFile,
-} from "../files/repository";
+import { compensateStoredFile, putStoredFile } from "../files/repository";
 import { reportOperationalFailure } from "../observability";
 
 export async function findOwnSpeakerProfile(

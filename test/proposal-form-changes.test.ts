@@ -143,10 +143,17 @@ test("names a removed file question, whose chosen file the draft does not hold",
 
 // The server attaches a file by its question's key alone, so one left behind
 // would reach the organizers under the question that took the key.
-test("drops an uploaded file when a text question takes its key", () => {
+test("drops a chosen and uploaded file when a text question takes its key", () => {
   const uploaded = proposalDraftSchema.parse({
     ...withOutline,
     fileAnswers: { question_3: "2f1f3f0a-6d3c-4c57-8f0e-5a4a0f6f5d21" },
+    fileChoices: {
+      question_3: {
+        status: "confirmed",
+        uploadId: "2f1f3f0a-6d3c-4c57-8f0e-5a4a0f6f5d21",
+        fileName: "outline.pdf",
+      },
+    },
   });
   const changed = form(2, [
     level,
@@ -157,6 +164,7 @@ test("drops an uploaded file when a text question takes its key", () => {
   const reopened = draftForForm(uploaded, changed);
 
   expect(reopened.fileAnswers).toEqual({});
+  expect(reopened.fileChoices).toEqual({});
   expect(reopened.formReview).toEqual({
     ...nothing,
     removed: [{ label: "Session outline" }],

@@ -11,12 +11,17 @@ import {
 } from "drizzle-orm";
 
 import {
+  customAnswerProblem,
   customFieldsSchema,
   visibleCustomFields,
-  type CustomField,
+  type FileField,
 } from "../../shared/cfps";
 import type { UserId } from "../../shared/events";
-import { acceptsContentType, type StoredFileId } from "../../shared/files";
+import {
+  declaredFileProblem,
+  fileProblem,
+  type StoredFileId,
+} from "../../shared/files";
 import {
   proposalAnswersSchema,
   submissionSchema,
@@ -51,11 +56,7 @@ import {
   storedFiles,
   tracks,
 } from "../database/schema";
-import {
-  compensateStoredFile,
-  matchesStoredFileContentType,
-  putStoredFile,
-} from "../files/repository";
+import { compensateStoredFile, putStoredFile } from "../files/repository";
 import { reportOperationalFailure } from "../observability";
 import {
   prepareSubmissionSpeakerInvitation,
@@ -964,7 +965,7 @@ async function validateProposal(
             field,
             attachments.find(({ fieldKey }) => fieldKey === field.key),
           )
-        : !validAnswer(field, currentAnswers[field.key]),
+        : Boolean(customAnswerProblem(field, currentAnswers[field.key])),
     )
   ) {
     return { ok: false, error: "invalid_answers" };
@@ -1044,10 +1045,7 @@ export async function uploadProposalFile(
     (candidate) =>
       candidate.key === input.fieldKey && candidate.type === "file",
   );
-  if (
-    field?.type !== "file" ||
-    !acceptsContentType(field.acceptedTypes, input.contentType)
-  ) {
+  if (field?.type !== "file") {
     return { ok: false, error: "invalid_file" };
   }
 
@@ -1056,10 +1054,7 @@ export async function uploadProposalFile(
     ownerUserId,
     `proposal-files/${input.cfpId}`,
     input,
-    (bytes, contentType) =>
-      bytes.byteLength <= field.maxSizeMb * 1_000_000 &&
-      acceptsContentType(field.acceptedTypes, contentType) &&
-      matchesStoredFileContentType(bytes, contentType),
+    (bytes, contentType) => !fileProblem(field, { bytes, contentType }),
   );
   if (!stored.ok) return { ok: false, error: "invalid_file" };
 
@@ -1212,14 +1207,11 @@ async function resolveFileAnswers(
 }
 
 function validFileAnswer(
-  field: Extract<CustomField, { type: "file" }>,
+  field: FileField,
   file: { contentType: string; sizeBytes: number } | undefined,
 ) {
   if (!file) return !field.required;
-  return (
-    file.sizeBytes <= field.maxSizeMb * 1_000_000 &&
-    acceptsContentType(field.acceptedTypes, file.contentType)
-  );
+  return !declaredFileProblem(field, file);
 }
 
 async function listFormResponseFiles(database: Database, submissionId: string) {
@@ -1365,12 +1357,6 @@ function publicDecisionStatus(
   status: typeof decisions.$inferSelect.status,
 ): "pending" | "accepted" | "declined" {
   return status === "accepted" || status === "declined" ? status : "pending";
-}
-
-function validAnswer(field: CustomField, value: string | undefined): boolean {
-  const answer = value?.trim() ?? "";
-  if (!answer) return !field.required;
-  return field.type !== "single_select" || field.options.includes(answer);
 }
 
 function parseStringArray(value: unknown): string[] | undefined {

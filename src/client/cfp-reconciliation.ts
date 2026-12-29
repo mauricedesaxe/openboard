@@ -1,4 +1,13 @@
-import type { Cfp, CfpDefinitionInput, CustomField } from "../shared/cfps";
+import {
+  isFileTypeCorrection,
+  isImpossibleFileField,
+  type Cfp,
+  type CfpDefinitionInput,
+  type CustomField,
+} from "../shared/cfps";
+import { usableFileTypes } from "../shared/files";
+
+import { fileRuleLabel } from "./file-choices";
 
 export type CfpPart = keyof CfpDefinitionInput;
 
@@ -30,6 +39,45 @@ export function sameCfpPart(
   right: CfpDefinitionInput,
 ): boolean {
   return comparable(left, part) === comparable(right, part);
+}
+
+/**
+ * Types OpenBoard never accepted start unticked, so saving cannot pass a
+ * question through without an explicit choice of types. Every version the
+ * builder compares goes through here, or those types would count as an edit.
+ */
+export function withUsableFileTypes<Definition extends CfpDefinitionInput>(
+  definition: Definition,
+): Definition {
+  return {
+    ...definition,
+    customFields: definition.customFields.map((field) =>
+      field.type === "file"
+        ? { ...field, acceptedTypes: usableFileTypes(field.acceptedTypes) }
+        : field,
+    ),
+  };
+}
+
+/**
+ * Once a sealed question has types, its boxes are disabled. A form opened before
+ * another organizer chose them would then hold none and could never be saved.
+ */
+export function withCorrectedFileTypes(
+  definition: CfpDefinitionInput,
+  saved: SavedCfp | null,
+): CfpDefinitionInput {
+  if (!saved?.structureLocked) return definition;
+  return {
+    ...definition,
+    customFields: definition.customFields.map((field) => {
+      if (field.type !== "file" || !isImpossibleFileField(field)) return field;
+      const stored = saved.customFields.find(({ key }) => key === field.key);
+      return stored?.type === "file"
+        ? { ...field, acceptedTypes: usableFileTypes(stored.acceptedTypes) }
+        : field;
+    }),
+  };
 }
 
 /**
@@ -70,7 +118,9 @@ export function reconcileCfpEdits({
     if (sameCfpPart(part, local, base)) adopted.push(part);
     else if (
       saved.structureLocked &&
-      (part === "formats" || part === "customFields")
+      (part === "formats" ||
+        (part === "customFields" &&
+          !isFileTypeCorrection(saved.customFields, local.customFields)))
     )
       locked.push(part);
     else if (!sameCfpPart(part, saved, base)) overlapping.push(part);
@@ -146,7 +196,7 @@ export function describeCustomField(
   if (field.type === "single_select") details.push(field.options.join(" / "));
   if (field.type === "file") {
     details.push(
-      `${field.acceptedTypes.join(", ")} up to ${field.maxSizeMb} MB`,
+      isImpossibleFileField(field) ? "no file type yet" : fileRuleLabel(field),
     );
   }
   if (field.condition) {
