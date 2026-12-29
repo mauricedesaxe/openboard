@@ -1060,6 +1060,44 @@ a {
 .agenda-publication-summary strong {
   color: #a22d18;
 }
+.agenda-repairs {
+  margin-top: 16px;
+  border: 1px solid #a22d18;
+  padding: 16px;
+  font-size: 13px;
+}
+.agenda-repairs h2 {
+  margin: 0 0 10px;
+  color: #a22d18;
+  font: 12px "DM Mono";
+}
+.agenda-repairs ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agenda-repairs li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.agenda-draft-conflict {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.agenda-draft-conflict dt {
+  font: 10px "DM Mono";
+  text-transform: uppercase;
+}
+.agenda-draft-conflict dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
 .agenda-share {
   margin-top: 16px;
   border: 1px solid var(--ink);

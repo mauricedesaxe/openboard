@@ -107,6 +107,10 @@ import { SubmissionFileLinks } from "./SubmissionFileLinks";
 import { TeamMemberRow } from "./TeamMemberRow";
 import { TimezoneField } from "./TimezoneField";
 import {
+  AgendaWritesContext,
+  type AgendaWritesByEvent,
+} from "./agenda-event-writes";
+import {
   didCompleteOnboarding,
   identifyBrowserUser,
   trackBrowserEvent,
@@ -138,7 +142,6 @@ import {
   fileToSend,
   refuseMismatchedFiles,
   restoreProposalFiles,
-  withoutKey,
 } from "./file-choices";
 import { useIdentity, useIdentityNavigate, useSignOut } from "./identity";
 import type { SessionUser } from "./identity-scope";
@@ -173,6 +176,7 @@ import { forgetPrivateReturn, ownHistoryEntry } from "./sign-in-return";
 import { useTRPC, useTRPCClient } from "./trpc";
 import { useCfpEditConflict } from "./use-cfp-edit-conflict";
 import { useProposalFiles, type FileActivity } from "./use-proposal-files";
+import { withoutKey } from "./without-key";
 
 const ONBOARDING_REFETCH_INTERVAL_MS = 15_000;
 const FILE_ENCODING_CHUNK_BYTES = 32_768;
@@ -271,6 +275,7 @@ function AuthenticatedApp({ user }: { user: SessionUser }) {
         }
       : undefined);
   const { panelRef, toggleRef, ...drawer } = useNavigationDrawer();
+  const [agendaWrites] = useState<AgendaWritesByEvent>(() => new Map());
   const signOut = useSignOut();
   useEffect(() => forgetPrivateReturn(window.sessionStorage), []);
   useEffect(
@@ -317,44 +322,49 @@ function AuthenticatedApp({ user }: { user: SessionUser }) {
       )}
       <main className="workspace-main" inert={drawer.modal}>
         {/* A new event gets new pages, so no draft, filter or Undo from the last event survives the switch. */}
-        <Routes key={eventSlugFromPath(location.pathname) ?? ""}>
-          <Route index element={<EventIndex />} />
-          <Route path="events/new" element={<CreateEventPage />} />
-          <Route path="events/:slug" element={<EventPage />} />
-          <Route path="events/:slug/home" element={<EventHomeRoute />} />
-          <Route path="events/:slug/tracks" element={<TracksPage />} />
-          <Route path="events/:slug/rooms" element={<RoomsPage />} />
-          <Route
-            path={`events/:slug/${ORGANIZER_CFP_AREA}`}
-            element={<CfpManageRoute />}
-          />
-          <Route path="events/:slug/review/*" element={<ReviewPage />} />
-          <Route path="events/:slug/agenda" element={<AgendaPage />} />
-          <Route
-            path="events/:slug/communications/*"
-            element={<CommunicationSettingsPage />}
-          />
-          <Route
-            path="events/:slug/readiness"
-            element={<OrganizerReadinessPage view="overview" />}
-          />
-          <Route
-            path="events/:slug/readiness/task-definitions"
-            element={<OrganizerReadinessPage view="definitions" />}
-          />
-          <Route
-            path="events/:slug/readiness/task-assignments"
-            element={<OrganizerReadinessPage view="assignments" />}
-          />
-          <Route path="events/:slug/team" element={<EventTeamPage />} />
-          <Route path="events/:slug/settings" element={<EventSettingsPage />} />
-          <Route
-            path="submissions/:submissionId"
-            element={<SubmissionPage />}
-          />
-          <Route path="speaker-profile" element={<SpeakerProfilePage />} />
-          <Route path="tasks" element={<SpeakerTasksPage />} />
-        </Routes>
+        <AgendaWritesContext value={agendaWrites}>
+          <Routes key={eventSlugFromPath(location.pathname) ?? ""}>
+            <Route index element={<EventIndex />} />
+            <Route path="events/new" element={<CreateEventPage />} />
+            <Route path="events/:slug" element={<EventPage />} />
+            <Route path="events/:slug/home" element={<EventHomeRoute />} />
+            <Route path="events/:slug/tracks" element={<TracksPage />} />
+            <Route path="events/:slug/rooms" element={<RoomsPage />} />
+            <Route
+              path={`events/:slug/${ORGANIZER_CFP_AREA}`}
+              element={<CfpManageRoute />}
+            />
+            <Route path="events/:slug/review/*" element={<ReviewPage />} />
+            <Route path="events/:slug/agenda" element={<AgendaPage />} />
+            <Route
+              path="events/:slug/communications/*"
+              element={<CommunicationSettingsPage />}
+            />
+            <Route
+              path="events/:slug/readiness"
+              element={<OrganizerReadinessPage view="overview" />}
+            />
+            <Route
+              path="events/:slug/readiness/task-definitions"
+              element={<OrganizerReadinessPage view="definitions" />}
+            />
+            <Route
+              path="events/:slug/readiness/task-assignments"
+              element={<OrganizerReadinessPage view="assignments" />}
+            />
+            <Route path="events/:slug/team" element={<EventTeamPage />} />
+            <Route
+              path="events/:slug/settings"
+              element={<EventSettingsPage />}
+            />
+            <Route
+              path="submissions/:submissionId"
+              element={<SubmissionPage />}
+            />
+            <Route path="speaker-profile" element={<SpeakerProfilePage />} />
+            <Route path="tasks" element={<SpeakerTasksPage />} />
+          </Routes>
+        </AgendaWritesContext>
       </main>
     </div>
   );

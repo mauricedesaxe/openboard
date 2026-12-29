@@ -2,8 +2,9 @@ import { instrument } from "@microlabs/otel-cf-workers";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 
 import { processCommunicationDeliveryWork } from "./server/communications/delivery";
-import { parseConfig } from "./server/config";
+import { parseConfig, type AppConfig } from "./server/config";
 import { createDatabase } from "./server/database/client";
+import { getCapturedEmails } from "./server/email/transport";
 import type { Environment } from "./server/environment";
 import { getCapturedInvitationSecret } from "./server/event-team/delivery";
 import {
@@ -98,33 +99,8 @@ async function handleRequest(
     return auth.handler(request);
   }
 
-  if (url.pathname === "/api/dev/auth-code") {
-    if (config.appEnv !== "local" && config.appEnv !== "test") {
-      return new Response("Not found", { status: 404 });
-    }
-
-    const email = url.searchParams.get("email");
-    const code = email
-      ? getCapturedAuthenticationCode(config, email)
-      : undefined;
-    return code
-      ? Response.json({ code })
-      : Response.json({ code: "CODE_NOT_FOUND" }, { status: 404 });
-  }
-
-  if (url.pathname === "/api/dev/invitation-secret") {
-    if (config.appEnv !== "local" && config.appEnv !== "test") {
-      return new Response("Not found", { status: 404 });
-    }
-
-    const email = url.searchParams.get("email");
-    const secret = email
-      ? getCapturedInvitationSecret(config, email)
-      : undefined;
-    return secret
-      ? Response.json({ secret })
-      : Response.json({ code: "SECRET_NOT_FOUND" }, { status: 404 });
-  }
+  const captured = capturedMail(url, config);
+  if (captured) return captured;
 
   const taskFileMatch = url.pathname.match(/^\/api\/task-files\/([^/]+)$/);
   if (taskFileMatch) {
@@ -229,6 +205,58 @@ async function handleRequest(
   }
 
   return environment.ASSETS.fetch(request);
+}
+
+/** Mail that only a local or test environment captures, and only there may show. */
+function capturedMail(url: URL, config: AppConfig): Response | undefined {
+  if (url.pathname === "/api/dev/auth-code") {
+    if (config.appEnv !== "local" && config.appEnv !== "test") {
+      return new Response("Not found", { status: 404 });
+    }
+
+    const email = url.searchParams.get("email");
+    const code = email
+      ? getCapturedAuthenticationCode(config, email)
+      : undefined;
+    return code
+      ? Response.json({ code })
+      : Response.json({ code: "CODE_NOT_FOUND" }, { status: 404 });
+  }
+
+  if (url.pathname === "/api/dev/invitation-secret") {
+    if (config.appEnv !== "local" && config.appEnv !== "test") {
+      return new Response("Not found", { status: 404 });
+    }
+
+    const email = url.searchParams.get("email");
+    const secret = email
+      ? getCapturedInvitationSecret(config, email)
+      : undefined;
+    return secret
+      ? Response.json({ secret })
+      : Response.json({ code: "SECRET_NOT_FOUND" }, { status: 404 });
+  }
+
+  if (url.pathname === "/api/dev/captured-calendar-mail") {
+    if (config.appEnv !== "local" && config.appEnv !== "test") {
+      return new Response("Not found", { status: 404 });
+    }
+
+    const to = url.searchParams.get("to");
+    const emails = getCapturedEmails(config).filter((email) => email.to === to);
+    return Response.json({
+      calendars: emails.flatMap(({ subject, attachments = [] }) =>
+        attachments
+          .filter(({ contentType }) => contentType.startsWith("text/calendar"))
+          .map(({ content }) => ({
+            subject,
+            calendar: new TextDecoder().decode(content),
+          })),
+      ),
+    });
+  }
+
+  return undefined;
 }
 
 function requestRoute(pathname: string): string {

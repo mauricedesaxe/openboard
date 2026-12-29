@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
-import { mutate, reviewVersions, signIn } from "./support";
+import { mutate, query, reviewVersions, signIn } from "./support";
 
 test.setTimeout(60_000);
 
@@ -588,7 +588,9 @@ test("publishes a working placement to every public agenda view", async ({
       palette.evaluate((element) => element.getBoundingClientRect().top),
     )
     .toBeGreaterThanOrEqual(844);
-  await page.getByText("A browser-built agenda", { exact: true }).click();
+  await page
+    .locator(".agenda-calendar-card", { hasText: "A browser-built agenda" })
+    .click();
   await expect(inspector).toBeVisible();
   await expect
     .poll(() =>
@@ -647,21 +649,4 @@ async function publishAgenda(page: Parameters<typeof signIn>[0]) {
   );
   await page.getByRole("button", { name: "Publish agenda" }).click();
   expect((await response).ok()).toBe(true);
-}
-
-async function query(
-  request: APIRequestContext,
-  path: string,
-  input: unknown,
-): Promise<Record<string, unknown>> {
-  const response = await request.get(
-    `/api/trpc/${path}?input=${encodeURIComponent(JSON.stringify(input))}`,
-  );
-  const body = (await response.json()) as {
-    result?: { data: Record<string, unknown> };
-  };
-  if (!response.ok() || !body.result) {
-    throw new Error(`${path} failed with ${response.status()}`);
-  }
-  return body.result.data;
 }

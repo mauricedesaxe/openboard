@@ -174,3 +174,21 @@ export async function reviewVersions(
     expectedSubmissionRevision: submission.revision,
   };
 }
+
+export async function query(
+  request: APIRequestContext,
+  path: string,
+  input: unknown,
+): Promise<Record<string, unknown>> {
+  const response = await request.get(
+    `/api/trpc/${path}?input=${encodeURIComponent(JSON.stringify(input))}`,
+  );
+  // Every tRPC HTTP answer is one of these envelopes; a missing result throws below.
+  const body = (await response.json()) as {
+    result?: { data: Record<string, unknown> };
+  };
+  if (!response.ok() || !body.result) {
+    throw new Error(`${path} failed with ${response.status()}`);
+  }
+  return body.result.data;
+}
