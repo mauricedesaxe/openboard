@@ -1,11 +1,6 @@
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { z } from "zod";
 
-const trpcResponseSchema = z.object({
-  result: z.object({ data: z.record(z.string(), z.unknown()) }).optional(),
-  error: z.object({ message: z.string().optional() }).optional(),
-});
-
 export async function requestSignInCode(
   page: Page,
   email: string,
@@ -59,15 +54,26 @@ export async function mutate(
   request: APIRequestContext,
   path: string,
   input: unknown,
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, unknown>>;
+export async function mutate<T>(
+  request: APIRequestContext,
+  path: string,
+  input: unknown,
+  schema: z.ZodType<T>,
+): Promise<T>;
+export async function mutate(
+  request: APIRequestContext,
+  path: string,
+  input: unknown,
+  schema: z.ZodType = z.record(z.string(), z.unknown()),
+): Promise<unknown> {
   const response = await request.post(`/api/trpc/${path}`, { data: input });
-  const body = trpcResponseSchema.parse(await response.json());
-  if (!response.ok() || !body.result) {
-    throw new Error(
-      `${path} failed with ${response.status()}: ${body.error?.message ?? "unknown error"}`,
-    );
+  if (!response.ok()) {
+    throw new Error(`${path} failed: ${await response.text()}`);
   }
-  return body.result.data;
+  return z
+    .object({ result: z.object({ data: schema }) })
+    .parse(await response.json()).result.data;
 }
 
 export async function createEvent(page: Page, slug: string): Promise<void> {
@@ -136,4 +142,35 @@ export async function createOpenCfp(
     customFields: draft.customFields,
   });
   return cfp;
+}
+
+const versionBoardSchema = z.object({
+  result: z.object({
+    data: z.object({
+      submissions: z.array(
+        z.object({
+          id: z.string(),
+          revision: z.number(),
+          decision: z.object({ revision: z.number() }),
+        }),
+      ),
+    }),
+  }),
+});
+
+export async function reviewVersions(
+  request: APIRequestContext,
+  slug: string,
+  submissionId: unknown,
+) {
+  const response = await request.get(
+    `/api/trpc/reviews.organizerBoard?input=${encodeURIComponent(JSON.stringify({ slug }))}`,
+  );
+  const board = versionBoardSchema.parse(await response.json()).result.data;
+  const submission = board.submissions.find(({ id }) => id === submissionId);
+  if (!submission) throw new Error("Expected the proposal on the board");
+  return {
+    expectedRevision: submission.decision.revision,
+    expectedSubmissionRevision: submission.revision,
+  };
 }

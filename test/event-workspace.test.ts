@@ -262,12 +262,13 @@ describe("event workspace", () => {
 
   test("links queued decisions to their review page", async () => {
     const owner = await signIn("workspace-decision-owner@example.com");
+    const submitter = await signIn("workspace-decision-submitter@example.com");
     await createEvent(owner.cookie, "workspace-decision-event");
     const event = await eventId("workspace-decision-event");
     const now = Date.now();
     await insertReviewRound({
       eventId: event,
-      ownerUserId: owner.userId,
+      ownerUserId: submitter.userId,
       reviewerUserId: owner.userId,
       trackId: await insertTrack(event, now),
       status: "open",

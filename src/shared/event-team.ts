@@ -30,7 +30,13 @@ export const invitationSecretInputSchema = z.object({
 export const revokeEventRoleSchema = z.object({
   slug: eventInputSchema.shape.slug,
   roleId: z.string().transform((value) => value as EventRoleId),
+  explainedImpact: z.object({
+    assignments: z.number().int().nonnegative(),
+    scores: z.number().int().nonnegative(),
+  }),
 });
+
+export type RevokeEventRoleInput = z.infer<typeof revokeEventRoleSchema>;
 
 export const revokeInvitationSchema = z.object({
   slug: eventInputSchema.shape.slug,

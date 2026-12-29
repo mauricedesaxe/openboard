@@ -20,6 +20,19 @@ type TrpcResponse<T> =
       };
     };
 
+function revokeRole(
+  actor: { cookie: string },
+  roleId: string,
+  assignments: number,
+) {
+  const explainedImpact = { assignments, scores: 0 };
+  return callTrpc(
+    "eventTeam.revokeRole",
+    { slug: "access-event", roleId, explainedImpact },
+    actor.cookie,
+  );
+}
+
 describe("invite the event team", () => {
   test("replaces invitations and accepts an additive role once", async () => {
     const owner = await signIn("team-owner@example.com", "192.0.2.30");
@@ -330,11 +343,7 @@ describe("invite the event team", () => {
       "reviewer",
     ]);
     for (const ownerRole of ownerRoles) {
-      const ownerRoleRevocation = await callTrpc(
-        "eventTeam.revokeRole",
-        { slug: "access-event", roleId: ownerRole.id },
-        owner.cookie,
-      );
+      const ownerRoleRevocation = await revokeRole(owner, ownerRole.id, 0);
       expect(ownerRoleRevocation.status).toBe(404);
     }
     const activeOwnerRoles = await testEnvironment.DB.prepare(
@@ -483,19 +492,11 @@ describe("invite the event team", () => {
       .run();
 
     for (const actor of [organizer, reviewer, unrelated]) {
-      const forbiddenRevocation = await callTrpc(
-        "eventTeam.revokeRole",
-        { slug: "access-event", roleId: reviewerRoleId },
-        actor.cookie,
-      );
+      const forbiddenRevocation = await revokeRole(actor, reviewerRoleId, 1);
       expect(forbiddenRevocation.status).toBe(404);
     }
 
-    const revoke = await callTrpc(
-      "eventTeam.revokeRole",
-      { slug: "access-event", roleId: reviewerRoleId },
-      owner.cookie,
-    );
+    const revoke = await revokeRole(owner, reviewerRoleId, 1);
     expect(revoke.status).toBe(200);
     const assignment = await testEnvironment.DB.prepare(
       `SELECT revoked_at AS revokedAt, revoked_by_user_id AS revokedByUserId

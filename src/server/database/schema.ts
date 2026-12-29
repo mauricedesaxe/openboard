@@ -3,6 +3,7 @@ import {
   foreignKey,
   index,
   integer,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -250,6 +251,8 @@ export const reviews = sqliteTable("reviews", {
     .references(() => reviewerAssignments.id, { onDelete: "cascade" }),
   score: integer("score").notNull(),
   comment: text("comment"),
+  revision: integer("revision").notNull().default(1),
+  submissionRevision: integer("submission_revision"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -512,6 +515,7 @@ export const decisions = sqliteTable("decisions", {
     ],
   }).notNull(),
   revision: integer("revision").notNull().default(0),
+  submissionRevision: integer("submission_revision"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -559,27 +563,10 @@ export const decisionPublicationItems = sqliteTable(
       .references(() => decisions.id),
     outcome: text("outcome", { enum: ["accepted", "declined"] }).notNull(),
     expectedRevision: integer("expected_revision").notNull(),
+    submissionRevision: integer("submission_revision"),
+    countedReviews: integer("counted_reviews"),
+    averageScore: real("average_score"),
   },
-);
-
-export const reviewAuditEvents = sqliteTable(
-  "review_audit_events",
-  {
-    id: text("id").primaryKey(),
-    eventId: text("event_id")
-      .notNull()
-      .references(() => events.id, { onDelete: "cascade" }),
-    actorUserId: text("actor_user_id")
-      .notNull()
-      .references(() => user.id),
-    publicationItemId: text("publication_item_id")
-      .notNull()
-      .unique()
-      .references(() => decisionPublicationItems.id, { onDelete: "cascade" }),
-    action: text("action").notNull(),
-    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  },
-  (table) => [index("review_audit_events_event_id_idx").on(table.eventId)],
 );
 
 export const communications = sqliteTable(
@@ -1180,7 +1167,6 @@ export const schema = {
   publishedAgendaSpeakers,
   problemReportRateLimits,
   rateLimit,
-  reviewAuditEvents,
   reviewerAssignments,
   reviewRounds,
   reviews,
