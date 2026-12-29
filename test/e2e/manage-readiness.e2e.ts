@@ -97,7 +97,6 @@ test("manages readiness across overview, definitions, and assignments", async ({
   await expect(page.getByText("Any file type up to 10 MB")).toBeVisible();
   await chooseFile(page, "slides-v1.pdf", "application/pdf", 5);
   await expect(page.getByText("File uploaded")).toBeVisible();
-  await page.waitForTimeout(10);
   await chooseFile(page, "slides-v2.pdf", "application/pdf", 6);
   await expect(page.getByText("Version 1")).toBeVisible();
   await expect(page.getByText("Version 2")).toBeVisible();
@@ -183,7 +182,12 @@ async function chooseFile(
   type: string,
   size: number,
 ) {
-  await page.getByLabel("Upload current file").evaluate(
+  const field = page.getByLabel("Upload current file");
+  // After an upload the field stays disabled until the task list has been read
+  // twice, so the new version can show while the field still ignores files. A
+  // dispatched event reaches a disabled field, which a person cannot do.
+  await expect(field).toBeEnabled();
+  await field.evaluate(
     (input, file) => {
       const transfer = new DataTransfer();
       transfer.items.add(
