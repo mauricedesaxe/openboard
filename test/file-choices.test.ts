@@ -199,12 +199,11 @@ test("a proposal carries exactly the file the applicant last confirmed", () => {
 });
 
 // Drafts written before file choices were recorded are still in browsers.
-test("an older draft shows its stored file and waits for the applicant", () => {
+test("an older draft shows its stored file", () => {
   const restored = restoreProposalFiles(
-    { ...emptyDraft(), fileChoices: undefined, submitAfterSignIn: true },
+    { ...emptyDraft(), fileChoices: undefined },
     { outline: localFile(1) },
   );
-  expect(restored.draft.submitAfterSignIn).toBe(false);
   expect(restored.draft.fileChoices).toEqual({
     outline: {
       status: "confirmed",
@@ -272,7 +271,6 @@ const POWERPOINT =
 function emptyDraft(): ProposalDraft {
   return {
     clientDraftId: "5f6f3c52-6d5e-4f0e-9a49-3d1a3f3f8f10",
-    submitAfterSignIn: false,
     step: 2,
     coreAnswers: {
       title: "Moving a busy service between databases",

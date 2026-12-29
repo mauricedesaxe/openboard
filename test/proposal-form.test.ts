@@ -153,7 +153,6 @@ function draftFrom(chosen: Chosen): ProposalDraft {
   const value = (control: Control) => chosen[control].value;
   return {
     clientDraftId: "5f6f3c52-6d5e-4f0e-9a49-3d1a3f3f8f10",
-    submitAfterSignIn: false,
     step: 0,
     coreAnswers: {
       title: value("public-title"),

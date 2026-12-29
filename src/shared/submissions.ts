@@ -73,12 +73,17 @@ export const proposalContentSchema = z.object({
   fileAnswers: proposalFileAnswersSchema.default({}),
 });
 
+// Optional so that a page loaded before this field existed gets an instruction to reload, not a
+// validation dump. The server refuses the write without it.
+const draftOwnerUserIdSchema = z.string().min(1).optional();
+
 export const submitProposalSchema = proposalContentSchema.extend({
   slug: z.string().min(1),
   cfpId: z.uuid().transform((value) => value as CfpId),
   clientDraftId: z.uuid(),
   /** Absent only from a page loaded before revisions were introduced. */
   formRevision: z.number().int().positive().optional(),
+  draftOwnerUserId: draftOwnerUserIdSchema,
 });
 
 export type ProposalContent = z.infer<typeof proposalContentSchema>;
@@ -144,7 +149,6 @@ export type FileChoice = z.infer<typeof fileChoiceSchema>;
 
 export const proposalDraftSchema = z.object({
   clientDraftId: z.uuid(),
-  submitAfterSignIn: z.boolean().default(false),
   form: z
     .object({
       cfpId: z.string(),
@@ -239,6 +243,7 @@ export const uploadProposalFileSchema = storedFileUploadSchema.extend({
   slug: z.string().min(1),
   cfpId: z.string().transform((value) => value as CfpId),
   clientDraftId: z.uuid(),
+  draftOwnerUserId: draftOwnerUserIdSchema,
   uploadId: z.uuid(),
   fieldKey: z.string().regex(/^[a-z][a-z0-9_]*$/),
   customAnswers: proposalAnswersSchema,

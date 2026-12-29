@@ -15,8 +15,6 @@ import type { FileChoice, ProposalDraft } from "../shared/submissions";
 import type { LocalProposalFile } from "./proposal-file-store";
 import { withoutKey } from "./without-key";
 
-type AnyDraft = Omit<ProposalDraft, "submitAfterSignIn">;
-
 export type ConfirmedFile = { uploadId: string; fileName: string };
 export type RejectedReason = Exclude<
   Extract<FileChoice, { status: "unresolved" }>["reason"],
@@ -84,7 +82,7 @@ function restoreChoice(
   };
 }
 
-export function changeFileChoice<Draft extends AnyDraft>(
+export function changeFileChoice<Draft extends ProposalDraft>(
   draft: Draft,
   fieldKey: string,
   change: (current: FileChoice | undefined) => FileChoice | undefined,
@@ -107,7 +105,7 @@ export function changeFileChoice<Draft extends AnyDraft>(
 }
 
 /** `stray` names stored files that no choice refers to any more. */
-export function restoreProposalFiles<Draft extends AnyDraft>(
+export function restoreProposalFiles<Draft extends ProposalDraft>(
   draft: Draft,
   stored: Record<string, LocalProposalFile>,
 ): {
@@ -146,7 +144,7 @@ export function restoreProposalFiles<Draft extends AnyDraft>(
  * file, so what is held is attached. They open only by the applicant's own
  * press, which is what keeps such a file from being sent unseen.
  */
-function adoptStoredFiles<Draft extends AnyDraft>(
+function adoptStoredFiles<Draft extends ProposalDraft>(
   draft: Draft,
   stored: Record<string, LocalProposalFile>,
 ) {
@@ -155,14 +153,14 @@ function adoptStoredFiles<Draft extends AnyDraft>(
     fileChoices[key] = confirmFile({ uploadId, fileName: "Uploaded file" });
   for (const [key, file] of Object.entries(stored))
     fileChoices[key] = confirmFile(file);
-  return { ...draft, submitAfterSignIn: false, fileChoices };
+  return { ...draft, fileChoices };
 }
 
 /**
  * Holds each file in the browser to the question it answers now. A draft can
  * hold a file the question never took, or no longer takes.
  */
-export function refuseMismatchedFiles<Draft extends AnyDraft>(
+export function refuseMismatchedFiles<Draft extends ProposalDraft>(
   fields: CustomField[],
   draft: Draft,
   files: Record<string, LocalProposalFile>,
@@ -183,11 +181,11 @@ export function refuseMismatchedFiles<Draft extends AnyDraft>(
         ? rejectFile(undefined, { fileName: file.fileName, reason })
         : { ...choice, previous: undefined };
   }
-  return { ...draft, submitAfterSignIn: false, fileChoices };
+  return { ...draft, fileChoices };
 }
 
 export function fileToSend(
-  draft: AnyDraft,
+  draft: ProposalDraft,
   files: Record<string, LocalProposalFile>,
   fieldKey: string,
 ):

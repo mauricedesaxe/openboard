@@ -18,11 +18,11 @@ export function answersForm(
  * Ties a draft to the form it is shown with. When that form differs from the
  * one the draft answered, the draft also lists what the applicant has to check.
  */
-export function draftForForm(
-  draft: ProposalDraft,
-  form: CfpFormContract | undefined,
-): ProposalDraft {
-  if (!form || answersForm(draft, form)) return draft;
+export function draftForForm<Draft extends ProposalDraft>(
+  draft: Draft,
+  form: CfpFormContract,
+): Draft {
+  if (answersForm(draft, form)) return draft;
   const tied = {
     ...draft,
     form: {
@@ -51,16 +51,15 @@ export function draftForForm(
           reworded: [...draft.formReview.reworded, ...review.reworded],
         }
       : review,
-    submitAfterSignIn: false,
     step: 0,
   };
 }
 
-function answersOffered(
-  draft: ProposalDraft,
+function answersOffered<Draft extends ProposalDraft>(
+  draft: Draft,
   previous: ProposalDraft["form"],
   form: CfpFormContract,
-): { answered: ProposalDraft; review: ProposalFormReview } {
+): { answered: Draft; review: ProposalFormReview } {
   const questions = changedQuestions(previous?.questions ?? [], form);
   const customAnswers = { ...draft.customAnswers };
   const fileAnswers = { ...draft.fileAnswers };

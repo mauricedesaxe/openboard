@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { requestSignInCode } from "./support";
+import { requestSignInCode, signedInUserId } from "./support";
 
 test("saves an optional bio and uploaded headshot", async ({ page }) => {
   const suffix = `${Date.now()}`;
@@ -184,6 +184,7 @@ async function createClaimedSpeaker(page: Page, slug: string, email: string) {
     slug,
     cfpId: cfp.id,
     clientDraftId: crypto.randomUUID(),
+    draftOwnerUserId: await signedInUserId(page.request),
     title: "A browser profile proposal",
     abstract: "A proposal that grants access to the reusable speaker profile.",
     format: "Talk",

@@ -91,9 +91,11 @@ type ValidatedProposalInput = Pick<
 type SubmitProposalResult =
   | {
       ok: true;
+      outcome: "recorded";
       value: Submission;
       invitationDeliveries: SubmissionSpeakerInvitationDelivery[];
     }
+  | { ok: true; outcome: "different_request"; submissionId: SubmissionId }
   | { ok: false; error: ProposalWriteError };
 
 export async function submitProposal(
@@ -103,27 +105,20 @@ export async function submitProposal(
   ownerEmail: string,
   input: SubmitProposalInput,
 ): Promise<SubmitProposalResult> {
-  const [existing] = await database
-    .select({ id: submissions.id })
-    .from(submissions)
-    .where(
-      and(
-        eq(submissions.cfpId, input.cfpId),
-        eq(submissions.ownerUserId, ownerUserId),
-        eq(submissions.clientDraftId, input.clientDraftId),
-      ),
-    )
-    .limit(1);
-  if (existing) {
-    const submission = await findAccessibleSubmission(
-      database,
-      ownerUserId,
-      existing.id as SubmissionId,
-    );
-    return submission
-      ? { ok: true, value: submission, invitationDeliveries: [] }
-      : { ok: false, error: "persistence_failed" };
-  }
+  const requestFingerprint = await fingerprintProposalRequest(
+    database,
+    files,
+    ownerUserId,
+    input,
+  );
+  const existing = await findRecordedRequest(
+    database,
+    files,
+    ownerUserId,
+    input,
+    requestFingerprint,
+  );
+  if (existing) return existing;
 
   const proposalToValidate = { ...input, ownerUserId };
   const validated = await validateProposal(
@@ -133,6 +128,7 @@ export async function submitProposal(
     proposalToValidate,
   );
   if (!validated.ok) return validated;
+  if (!requestFingerprint) return { ok: false, error: "invalid_file" };
   const pendingFiles = await listPendingProposalFiles(
     database,
     ownerUserId,
@@ -208,6 +204,7 @@ export async function submitProposal(
         formRevision: validated.formRevision,
         ownerUserId,
         clientDraftId: input.clientDraftId,
+        requestFingerprint,
         trackId: input.trackId,
         title: input.title,
         abstract: input.abstract,
@@ -276,27 +273,14 @@ export async function submitProposal(
       return latest.ok ? { ok: false, error: "cfp_changed" } : latest;
     }
     if (databaseErrorText(error).includes("UNIQUE constraint failed")) {
-      const [raced] = await database
-        .select({ id: submissions.id })
-        .from(submissions)
-        .where(
-          and(
-            eq(submissions.cfpId, input.cfpId),
-            eq(submissions.ownerUserId, ownerUserId),
-            eq(submissions.clientDraftId, input.clientDraftId),
-          ),
-        )
-        .limit(1);
-      const submission = raced
-        ? await findAccessibleSubmission(
-            database,
-            ownerUserId,
-            raced.id as SubmissionId,
-          )
-        : undefined;
-      return submission
-        ? { ok: true, value: submission, invitationDeliveries: [] }
-        : { ok: false, error: "persistence_failed" };
+      const raced = await findRecordedRequest(
+        database,
+        files,
+        ownerUserId,
+        input,
+        requestFingerprint,
+      );
+      if (raced) return raced;
     }
     return { ok: false, error: "persistence_failed" };
   }
@@ -316,12 +300,155 @@ export async function submitProposal(
   return submission
     ? {
         ok: true,
+        outcome: "recorded",
         value: submission,
         invitationDeliveries: invitationAttempts.map(
           (attempt) => attempt.delivery,
         ),
       }
     : { ok: false, error: "persistence_failed" };
+}
+
+async function findRecordedRequest(
+  database: Database,
+  files: R2Bucket,
+  ownerUserId: UserId,
+  input: SubmitProposalInput,
+  requestFingerprint: string | undefined,
+): Promise<SubmitProposalResult | undefined> {
+  const [recorded] = await database
+    .select({
+      id: submissions.id,
+      requestFingerprint: submissions.requestFingerprint,
+    })
+    .from(submissions)
+    .where(
+      and(
+        eq(submissions.cfpId, input.cfpId),
+        eq(submissions.ownerUserId, ownerUserId),
+        eq(submissions.clientDraftId, input.clientDraftId),
+      ),
+    )
+    .limit(1);
+  if (!recorded) return undefined;
+
+  // The id column of submissions holds nothing but submission ids.
+  const submissionId = recorded.id as SubmissionId;
+  if (
+    !requestFingerprint ||
+    recorded.requestFingerprint !== requestFingerprint
+  ) {
+    return { ok: true, outcome: "different_request", submissionId };
+  }
+
+  await discardRepeatedUploads(database, files, ownerUserId, input);
+  const submission = await findAccessibleSubmission(
+    database,
+    ownerUserId,
+    submissionId,
+  );
+  return submission
+    ? {
+        ok: true,
+        outcome: "recorded",
+        value: submission,
+        invitationDeliveries: [],
+      }
+    : { ok: false, error: "persistence_failed" };
+}
+
+// A retry after a lost response uploads the same bytes again under a new stored file, so files are
+// compared by content. Undefined means a named file is not one this person uploaded.
+async function fingerprintProposalRequest(
+  database: Database,
+  files: R2Bucket,
+  ownerUserId: UserId,
+  input: SubmitProposalInput,
+): Promise<string | undefined> {
+  const fileAnswers = Object.entries(input.fileAnswers).sort(byKey);
+  const stored =
+    fileAnswers.length > 0
+      ? await database
+          .select({
+            id: storedFiles.id,
+            objectKey: storedFiles.objectKey,
+            fileName: storedFiles.fileName,
+            contentType: storedFiles.contentType,
+          })
+          .from(storedFiles)
+          .where(
+            and(
+              eq(storedFiles.uploadedByUserId, ownerUserId),
+              inArray(
+                storedFiles.id,
+                fileAnswers.map(([, id]) => id),
+              ),
+            ),
+          )
+      : [];
+  const attachments: string[][] = [];
+  for (const [fieldKey, id] of fileAnswers) {
+    const file = stored.find((candidate) => candidate.id === id);
+    const object = file && (await files.get(file.objectKey));
+    if (!file || !object) return undefined;
+    attachments.push([
+      fieldKey,
+      file.fileName,
+      file.contentType,
+      await sha256Hex(await object.arrayBuffer()),
+    ]);
+  }
+  return sha256Hex(
+    new TextEncoder().encode(
+      JSON.stringify([
+        input.title,
+        input.abstract,
+        input.format,
+        input.trackId,
+        input.proposedSpeakers.map(({ name, email }) => [name, email]),
+        Object.entries(input.customAnswers).sort(byKey),
+        attachments,
+      ]),
+    ),
+  );
+}
+
+function byKey([left]: [string, string], [right]: [string, string]): number {
+  return left < right ? -1 : 1;
+}
+
+async function sha256Hex(
+  bytes: ArrayBuffer | Uint8Array<ArrayBuffer>,
+): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function discardRepeatedUploads(
+  database: Database,
+  files: R2Bucket,
+  ownerUserId: UserId,
+  input: SubmitProposalInput,
+): Promise<void> {
+  const repeated = await listPendingProposalFiles(
+    database,
+    ownerUserId,
+    input.cfpId,
+    input.clientDraftId,
+  );
+  if (repeated.length === 0) return;
+  await database
+    .delete(submissionFileUploads)
+    .where(
+      and(
+        eq(submissionFileUploads.ownerUserId, ownerUserId),
+        eq(submissionFileUploads.cfpId, input.cfpId),
+        eq(submissionFileUploads.clientDraftId, input.clientDraftId),
+      ),
+    );
+  await removeUnusedProposalFiles(database, files, repeated, new Set());
 }
 
 export async function findAccessibleSubmission(

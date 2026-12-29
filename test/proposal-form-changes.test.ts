@@ -29,7 +29,6 @@ const firstForm = form(1, [level, equipment]);
 const answered: ProposalDraft = {
   ...draftForForm(emptyDraft(), firstForm),
   step: 2,
-  submitAfterSignIn: true,
   coreAnswers: {
     title: "Keeping a harbor system calm",
     abstract: "What we learned from ten years of tides.",
@@ -130,7 +129,6 @@ test.each([
     customAnswers,
     formReview: review,
     step: 0,
-    submitAfterSignIn: false,
   });
   expect(draftForForm(answered, changed).customAnswers).toEqual(customAnswers);
 });
@@ -199,14 +197,12 @@ test("asks for no review when nothing was answered or the form is the same", () 
 test("sends a draft saved before forms were recorded only while its choices remain", () => {
   const older = { ...answered, form: undefined };
 
-  expect(draftForForm(older, firstForm)).toMatchObject({
-    submitAfterSignIn: true,
-    form: { formRevision: 1 },
-  });
+  const unchanged = draftForForm(older, firstForm);
+  expect(unchanged).toMatchObject({ step: 2, form: { formRevision: 1 } });
+  expect(unchanged.formReview).toBeUndefined();
   expect(
     draftForForm(older, { ...firstForm, formats: ["Workshop"] }),
   ).toMatchObject({
-    submitAfterSignIn: false,
     formReview: { ...nothing, cleared: [{ label: "Format", answer: "Talk" }] },
   });
 });

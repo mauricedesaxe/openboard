@@ -10,8 +10,11 @@ import {
 
 export type CodeRequest = ReturnType<typeof useCodeRequest>;
 
-/** Asks for sign-in codes and remembers which address a return is waiting for. */
-export function useCodeRequest(returnTo: string) {
+/**
+ * Asks for sign-in codes and remembers which address a return is waiting for.
+ * A proposal's own return keeps its address, so it asks without one here.
+ */
+export function useCodeRequest(returnTo?: string) {
   const [failure, setFailure] = useState<SignInFailure>();
   const [sending, setSending] = useState(false);
   const wait = useSecondsUntil(failure?.retryAt);
@@ -27,7 +30,9 @@ export function useCodeRequest(returnTo: string) {
       setFailure(codeRequestFailure(result, Date.now()));
       return false;
     }
-    window.sessionStorage.setItem(pendingSignInKey(returnTo), email);
+    if (returnTo) {
+      window.sessionStorage.setItem(pendingSignInKey(returnTo), email);
+    }
     return true;
   }
 

@@ -48,6 +48,7 @@ test("resumes a local draft and submits after sign-in", async ({ page }) => {
   await page
     .getByRole("textbox", { name: "Proposed speaker email" })
     .fill(proposedSpeakerEmail);
+  await page.getByLabel("I’m the proposed speaker").check();
   expect(
     await measureLocalTransition(page, "#audience", () =>
       page.getByRole("button", { name: "Continue" }).click(),
@@ -87,7 +88,7 @@ test("resumes a local draft and submits after sign-in", async ({ page }) => {
   await expect(
     page.getByText(`Enter the six-digit code sent to ${proposedSpeakerEmail}.`),
   ).toBeVisible();
-  await completeSignIn(page, "Return to proposal");
+  await completeSignIn(page, "Verify and submit proposal");
 
   await expect(page).toHaveURL(/\/submissions\/[0-9a-f-]+$/, {
     timeout: 15_000,
@@ -272,6 +273,7 @@ test("submits a proposal whose file was picked without a reload", async ({
   await page
     .getByRole("textbox", { name: "Proposed speaker email" })
     .fill(proposedSpeakerEmail);
+  await page.getByLabel("I’m the proposed speaker").check();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByLabel("Audience").selectOption("Experienced");
   await page
@@ -286,7 +288,7 @@ test("submits a proposal whose file was picked without a reload", async ({
   await expect(
     page.getByText(`Enter the six-digit code sent to ${proposedSpeakerEmail}.`),
   ).toBeVisible();
-  await completeSignIn(page, "Return to proposal");
+  await completeSignIn(page, "Verify and submit proposal");
 
   await expect(page).toHaveURL(/\/submissions\/[0-9a-f-]+$/, {
     timeout: 15_000,

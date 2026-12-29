@@ -16,18 +16,16 @@ export type DraftScope = {
   viewer: ProposalViewer;
 };
 
-const keptDraftSchema = proposalDraftSchema
-  .omit({ submitAfterSignIn: true })
-  .extend({
-    // Changes with every content edit. A tab whose version is not the stored one has been
-    // overtaken by another tab and must not write over it.
-    version: z.uuid().optional(),
-    updatedAt: z.number(),
-    submitter: z.object({
-      role: z.enum(["speaker", "someone-else"]).nullable(),
-      email: z.string(),
-    }),
-  });
+const keptDraftSchema = proposalDraftSchema.extend({
+  // Changes with every content edit. A tab whose version is not the stored one has been
+  // overtaken by another tab and must not write over it.
+  version: z.uuid().optional(),
+  updatedAt: z.number(),
+  submitter: z.object({
+    role: z.enum(["speaker", "someone-else"]).nullable(),
+    email: z.string(),
+  }),
+});
 
 export type KeptDraft = z.infer<typeof keptDraftSchema>;
 const DRAFT_PREFIX = "openboard:proposal-draft:v2";
@@ -109,9 +107,7 @@ function sortedEntries(record: Record<string, string>) {
   );
 }
 
-function hasAnswers(
-  draft: Pick<ProposalDraft, "coreAnswers" | "customAnswers">,
-) {
+function hasAnswers(draft: ProposalDraft) {
   return [
     ...Object.values(draft.coreAnswers),
     ...Object.values(draft.customAnswers),
@@ -228,11 +224,9 @@ export function readEarlierDraft(
   stores: DraftStores,
   scope: DraftScope,
 ): KeptDraft | undefined {
-  const earlier = proposalDraftSchema
-    .omit({ submitAfterSignIn: true })
-    .safeParse(
-      parseJson(stores.browser.getItem(earlierDraftKey(scope.slug))),
-    ).data;
+  const earlier = proposalDraftSchema.safeParse(
+    parseJson(stores.browser.getItem(earlierDraftKey(scope.slug))),
+  ).data;
   if (!earlier || !hasAnswers(earlier)) return undefined;
   // Without recorded choices, the files kept for the draft are only known once it opens.
   return { ...emptyKeptDraft(), fileChoices: undefined, ...earlier };
