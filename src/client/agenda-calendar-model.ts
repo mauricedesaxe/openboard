@@ -1,5 +1,7 @@
 import type { EventInput } from "@fullcalendar/core";
 
+import type { AgendaItemProblem } from "../shared/agendas";
+
 import type { AgendaCalendarItem } from "./AgendaCalendar";
 
 export type WorkingAgenda = {
@@ -18,6 +20,8 @@ export type WorkingAgenda = {
     title: string;
     format: string;
     track: string;
+    /** The version it was returned to unplaced at, or 0 when it was never placed. */
+    unplacedRevision: number;
   }>;
   items: WorkingItem[];
 };
@@ -39,6 +43,7 @@ export type WorkingItem = {
   format: string | null;
   trackName: string | null;
   conflicts: Array<"room" | "speaker">;
+  problems: AgendaItemProblem[];
   speakers: Array<{ displayName: string }>;
 };
 
@@ -92,9 +97,11 @@ export function clampVisibleStart(
 }
 
 export function addDays(value: string, count: number): string {
-  const date = new Date(`${value}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + count);
-  return date.toISOString().slice(0, 10);
+  return addLocalMinutes(`${value}T00:00`, count * 24 * 60).slice(0, 10);
+}
+
+export function findUnplaced(agenda: WorkingAgenda, programItemId: string) {
+  return agenda.unplacedProgramItems.find(({ id }) => id === programItemId);
 }
 
 export function placeProgramInAgenda(
@@ -105,6 +112,7 @@ export function placeProgramInAgenda(
     roomId: string | null;
     startsAtLocal: string;
     endsAtLocal: string;
+    canceled?: boolean;
   },
 ): WorkingAgenda {
   const program = agenda.unplacedProgramItems.find(
@@ -127,10 +135,11 @@ export function placeProgramInAgenda(
         startsAtLocal: input.startsAtLocal,
         endsAtLocal: input.endsAtLocal,
         revision: 1,
-        canceled: false,
+        canceled: input.canceled ?? false,
         format: program.format,
         trackName: program.track,
         conflicts: [],
+        problems: [],
         speakers: [],
       },
     ],
@@ -171,6 +180,7 @@ export function placeServiceInAgenda(
         format: null,
         trackName: null,
         conflicts: [],
+        problems: [],
         speakers: [],
       },
     ],
@@ -180,14 +190,19 @@ export function placeServiceInAgenda(
 export function replaceAgendaItemId(
   agenda: WorkingAgenda,
   temporaryId: string,
-  durableId: string,
+  durable: { id: string; revision: number },
 ): WorkingAgenda {
   return {
     ...agenda,
     items: agenda.items.map((item) =>
-      item.id === temporaryId ? { ...item, id: durableId } : item,
+      item.id === temporaryId ? { ...item, ...durable } : item,
     ),
   };
+}
+
+/** Never equal to a stored revision, so work built on a change that then fails is not mistaken for a later stored version. */
+export function unconfirmedRevision(revision: number): number {
+  return revision + 0.5;
 }
 
 export function moveItemInAgenda(
@@ -205,7 +220,8 @@ export function moveItemInAgenda(
     roomName: roomName(agenda, input.roomId),
     startsAtLocal: input.startsAtLocal,
     endsAtLocal: input.endsAtLocal,
-    revision: item.revision + 1,
+    problems: [],
+    revision: unconfirmedRevision(item.revision),
   }));
 }
 
@@ -228,7 +244,8 @@ export function updateServiceInAgenda(
     roomName: roomName(agenda, roomId),
     startsAtLocal: input.startsAtLocal,
     endsAtLocal: input.endsAtLocal,
-    revision: item.revision + 1,
+    problems: [],
+    revision: unconfirmedRevision(item.revision),
   }));
 }
 
@@ -237,7 +254,11 @@ export function setCanceledInAgenda(
   agendaItemId: string,
   canceled: boolean,
 ): WorkingAgenda {
-  return updateItem(agenda, agendaItemId, (item) => ({ ...item, canceled }));
+  return updateItem(agenda, agendaItemId, (item) => ({
+    ...item,
+    canceled,
+    revision: unconfirmedRevision(item.revision),
+  }));
 }
 
 export function unplaceProgramInAgenda(
@@ -257,6 +278,7 @@ export function unplaceProgramInAgenda(
         title: item.title,
         format: item.format,
         track: item.trackName,
+        unplacedRevision: unconfirmedRevision(item.revision),
       },
     ].sort((left, right) => left.title.localeCompare(right.title)),
   });
@@ -349,4 +371,49 @@ function visibleHours(startHour: number, endHour: number): PublicVisibleHours {
     slotMaxTime: time(endHour),
     scrollTime: time(startHour),
   };
+}
+
+export function toWorkingCalendarItem(item: WorkingItem): AgendaCalendarItem {
+  return {
+    id: item.id,
+    kind: item.kind,
+    title:
+      item.kind === "program"
+        ? (item.title ?? "Untitled program item")
+        : (item.serviceTitle ?? "New service block"),
+    roomId: item.roomId,
+    roomName: item.roomName,
+    startsAt: item.startsAtLocal,
+    endsAt: item.endsAtLocal,
+    trackName: item.trackName,
+    speakers: item.speakers,
+    canceled: item.canceled,
+    conflicts: item.conflicts,
+  };
+}
+
+export function addLocalMinutes(value: string, minutes: number): string {
+  const date = new Date(`${value}:00Z`);
+  date.setUTCMinutes(date.getUTCMinutes() + minutes);
+  return date.toISOString().slice(0, 16);
+}
+
+export function maxDate(left: string, right: string): string {
+  return left > right ? left : right;
+}
+
+export function effectiveRoom(
+  requested: string | null,
+  rooms: WorkingAgenda["rooms"],
+): string {
+  return requested && rooms.some((room) => room.id === requested)
+    ? requested
+    : "";
+}
+
+export function unique<T>(
+  values: T[],
+  key: (value: T) => string = (value) => String(value),
+): T[] {
+  return [...new Map(values.map((value) => [key(value), value])).values()];
 }

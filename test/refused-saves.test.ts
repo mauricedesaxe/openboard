@@ -232,6 +232,7 @@ test("names why the agenda refused an item", async () => {
     moveItem: await moveAgendaItem(database, ownerId, {
       slug,
       agendaItemId: block.id,
+      expectedRevision: 1,
       roomId: foreignRoomId,
       ...morning,
     }),

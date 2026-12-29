@@ -135,6 +135,35 @@ export function getResult<T>(response: TrpcResponse, schema: z.ZodType<T>): T {
   return schema.parse(response.result.data);
 }
 
+const itemVersionsSchema = z.object({
+  items: z.array(z.object({ id: z.string(), revision: z.number() })),
+});
+
+/** Changes an agenda item from the version stored now, as an organizer looking at it would. */
+export async function changeAgendaItem(
+  procedure: string,
+  input: { slug: string; agendaItemId: string; [detail: string]: unknown },
+  cookie: string,
+): Promise<void> {
+  const working = await callTrpc(
+    "agendas.working",
+    { slug: input.slug },
+    cookie,
+    "query",
+  );
+  const item = getResult(working.body, itemVersionsSchema).items.find(
+    ({ id }) => id === input.agendaItemId,
+  );
+  const changed = await callTrpc(
+    procedure,
+    { ...input, expectedRevision: item?.revision },
+    cookie,
+  );
+  if (changed.status !== 200) {
+    throw new Error(`${procedure} answered ${changed.status}.`);
+  }
+}
+
 export function workerFetch(
   path: string,
   init?: RequestInit,

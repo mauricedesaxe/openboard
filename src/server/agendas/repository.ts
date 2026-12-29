@@ -6,20 +6,23 @@ import {
   inArray,
   isNotNull,
   isNull,
+  or,
   sql,
 } from "drizzle-orm";
 
 import type {
+  AgendaItemActionInput,
   AgendaItemId,
+  AgendaItemProblem,
+  AgendaTimesResolution,
   MoveAgendaItemInput,
   PlaceProgramItemInput,
   PlaceServiceBlockInput,
   PublishAgendaInput,
   UpdateServiceBlockInput,
 } from "../../shared/agendas";
-import { isValidAgendaTimeRange } from "../../shared/agendas";
+import { agendaItemIdSchema, resolveAgendaTimes } from "../../shared/agendas";
 import type { CommunicationPurpose } from "../../shared/communications";
-import { resolveEventLocalDateTime } from "../../shared/date-time";
 import type { UserId } from "../../shared/events";
 import { renderTemplate } from "../communications/repository";
 import { boundedStatements } from "../database/bounded-statements";
@@ -49,28 +52,31 @@ import {
 } from "../observability";
 import { speakerHeadshotUrl } from "../speaker-profiles/repository";
 
+import { deriveConflicts } from "./conflicts";
+import {
+  publicationProblems,
+  validateForPublication,
+} from "./publication-checks";
+
 export type AgendaWriteError =
   | "agenda_changed"
   | "agenda_item_changed"
   | "agenda_item_not_found"
-  | "archived_reference"
   | "invalid_agenda_item"
-  | "invalid_time"
-  | "invalid_time_range"
-  | "missing_room"
   | "not_found"
   | "persistence_failed"
-  | "program_item_unavailable"
   | "room_conflict"
+  | "service_block_deleted"
   | "speaker_conflict"
-  | "timezone_ambiguous";
+  | AgendaItemProblem;
 
 type AgendaWriteResult<T> =
-  { ok: true; value: T } | { ok: false; error: AgendaWriteError };
+  | { ok: true; value: T }
+  | { ok: false; error: AgendaWriteError; itemTitle?: string };
 
 type WorkingItem = Awaited<
   ReturnType<typeof loadWorkingAgenda>
->["items"][number];
+>["working"]["items"][number];
 
 export async function getWorkingAgenda(
   database: Database,
@@ -79,7 +85,7 @@ export async function getWorkingAgenda(
 ) {
   const event = await findEventForOrganizer(database, actorUserId, slug);
   if (!event) return undefined;
-  return loadWorkingAgenda(database, event);
+  return (await loadWorkingAgenda(database, event)).working;
 }
 
 export async function getAgendaPublicationStatus(
@@ -115,12 +121,11 @@ export async function placeProgramItem(
   database: Database,
   actorUserId: UserId,
   input: PlaceProgramItemInput,
-): Promise<AgendaWriteResult<{ id: AgendaItemId }>> {
+): Promise<AgendaWriteResult<{ id: AgendaItemId; revision: number }>> {
   const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
-  if (!isValidAgendaTimeRange(input)) {
-    return { ok: false, error: "invalid_time_range" };
-  }
+  const times = resolveAgendaTimes(input, event);
+  if (!times.ok) return { ok: false, error: times.problem };
   const [programItem] = await database
     .select({ id: programItems.id })
     .from(programItems)
@@ -135,7 +140,11 @@ export async function placeProgramItem(
     return { ok: false, error: "program_item_unavailable" };
   }
   const [existingPlacement] = await database
-    .select({ id: agendaItems.id, placed: agendaItems.placed })
+    .select({
+      id: agendaItems.id,
+      placed: agendaItems.placed,
+      revision: agendaItems.revision,
+    })
     .from(agendaItems)
     .where(
       and(
@@ -148,31 +157,26 @@ export async function placeProgramItem(
   if (existingPlacement?.placed) {
     return { ok: false, error: "program_item_unavailable" };
   }
+  const seenRevision = input.expectedRevision ?? input.seenRevision;
+  if (
+    seenRevision !== undefined &&
+    seenRevision !== (existingPlacement?.revision ?? 0)
+  ) {
+    return { ok: false, error: "agenda_item_changed" };
+  }
   const id = (existingPlacement?.id ?? crypto.randomUUID()) as AgendaItemId;
   const now = new Date();
   try {
     if (existingPlacement) {
-      const result = await database
-        .update(agendaItems)
-        .set({
-          placed: true,
-          roomId: input.roomId,
-          startsAtLocal: input.startsAtLocal,
-          endsAtLocal: input.endsAtLocal,
-          canceledAt: null,
-          revision: sql`${agendaItems.revision} + 1`,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(agendaItems.id, id),
-            eq(agendaItems.eventId, event.id),
-            eq(agendaItems.agendaId, event.agendaId),
-            eq(agendaItems.placed, false),
-          ),
-        );
-      return result.meta.changes > 0
-        ? { ok: true, value: { id } }
+      const placed = await placeAgain(
+        database,
+        event,
+        existingPlacement,
+        input,
+        now,
+      );
+      return placed
+        ? { ok: true, value: { id, revision: existingPlacement.revision + 1 } }
         : { ok: false, error: "program_item_unavailable" };
     }
     await database.insert(agendaItems).values({
@@ -187,23 +191,54 @@ export async function placeProgramItem(
       createdAt: now,
       updatedAt: now,
     });
-    return { ok: true, value: { id } };
+    return { ok: true, value: { id, revision: 1 } };
   } catch (error: unknown) {
     return { ok: false, error: agendaItemPersistenceError(error) };
   }
+}
+
+async function placeAgain(
+  database: Database,
+  event: { id: string; agendaId: string },
+  placement: { id: string; revision: number },
+  input: PlaceProgramItemInput,
+  now: Date,
+): Promise<boolean> {
+  const result = await database
+    .update(agendaItems)
+    .set({
+      placed: true,
+      roomId: input.roomId,
+      startsAtLocal: input.startsAtLocal,
+      endsAtLocal: input.endsAtLocal,
+      // An Undo puts the session back as it was. A new placement always starts active.
+      ...(input.expectedRevision === undefined ? { canceledAt: null } : {}),
+      revision: sql`${agendaItems.revision} + 1`,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(agendaItems.id, placement.id),
+        eq(agendaItems.eventId, event.id),
+        eq(agendaItems.agendaId, event.agendaId),
+        eq(agendaItems.placed, false),
+        eq(agendaItems.revision, placement.revision),
+      ),
+    );
+  return result.meta.changes > 0;
 }
 
 export async function placeServiceBlock(
   database: Database,
   actorUserId: UserId,
   input: PlaceServiceBlockInput,
-): Promise<AgendaWriteResult<{ id: AgendaItemId }>> {
+): Promise<AgendaWriteResult<{ id: AgendaItemId; revision: number }>> {
   const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
-  if (!isValidAgendaTimeRange(input)) {
-    return { ok: false, error: "invalid_time_range" };
-  }
-  const id = crypto.randomUUID() as AgendaItemId;
+  const times = resolveAgendaTimes(input, event);
+  if (!times.ok) return { ok: false, error: times.problem };
+  const id =
+    input.agendaItemId ?? agendaItemIdSchema.parse(crypto.randomUUID());
   const now = new Date();
   try {
     await database.insert(agendaItems).values({
@@ -219,10 +254,31 @@ export async function placeServiceBlock(
       createdAt: now,
       updatedAt: now,
     });
-    return { ok: true, value: { id } };
+    return { ok: true, value: { id, revision: 1 } };
   } catch (error: unknown) {
-    return { ok: false, error: agendaItemPersistenceError(error) };
+    // A retry finds the block that the first try added before its answer was lost.
+    const holder = input.agendaItemId && (await findAgendaItem(database, id));
+    if (!holder) return { ok: false, error: agendaItemPersistenceError(error) };
+    if (holder.agendaId !== event.agendaId || holder.kind !== "service") {
+      return { ok: false, error: "invalid_agenda_item" };
+    }
+    if (!holder.placed) return { ok: false, error: "service_block_deleted" };
+    // The first version, not the current one, so an Undo cannot delete later changes unseen.
+    return { ok: true, value: { id, revision: 1 } };
   }
+}
+
+async function findAgendaItem(database: Database, id: AgendaItemId) {
+  const [item] = await database
+    .select({
+      agendaId: agendaItems.agendaId,
+      kind: agendaItems.kind,
+      placed: agendaItems.placed,
+    })
+    .from(agendaItems)
+    .where(eq(agendaItems.id, id))
+    .limit(1);
+  return item;
 }
 
 export async function moveAgendaItem(
@@ -232,9 +288,8 @@ export async function moveAgendaItem(
 ): Promise<AgendaWriteResult<{ moved: true; revision: number }>> {
   const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
-  if (!isValidAgendaTimeRange(input)) {
-    return { ok: false, error: "invalid_time_range" };
-  }
+  const times = resolveAgendaTimes(input, event);
+  if (!times.ok) return { ok: false, error: times.problem };
   const [item] = await database
     .select({
       kind: agendaItems.kind,
@@ -251,6 +306,9 @@ export async function moveAgendaItem(
     )
     .limit(1);
   if (!item) return { ok: false, error: "agenda_item_not_found" };
+  if (item.revision !== input.expectedRevision) {
+    return { ok: false, error: "agenda_item_changed" };
+  }
   if (
     item.kind === "service" &&
     item.serviceScope === "event" &&
@@ -281,11 +339,15 @@ export async function moveAgendaItem(
           eq(agendaItems.id, input.agendaItemId),
           eq(agendaItems.agendaId, event.agendaId),
           eq(agendaItems.placed, true),
+          eq(agendaItems.revision, input.expectedRevision),
         ),
       );
     return result.meta.changes > 0
-      ? { ok: true, value: { moved: true, revision: item.revision + 1 } }
-      : { ok: false, error: "agenda_item_not_found" };
+      ? {
+          ok: true,
+          value: { moved: true, revision: input.expectedRevision + 1 },
+        }
+      : staleItemError(database, event.agendaId, input.agendaItemId);
   } catch (error: unknown) {
     return { ok: false, error: agendaItemPersistenceError(error) };
   }
@@ -298,9 +360,8 @@ export async function updateServiceBlock(
 ): Promise<AgendaWriteResult<{ revision: number }>> {
   const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
-  if (!isValidAgendaTimeRange(input)) {
-    return { ok: false, error: "invalid_time_range" };
-  }
+  const times = resolveAgendaTimes(input, event);
+  if (!times.ok) return { ok: false, error: times.problem };
   try {
     const result = await database
       .update(agendaItems)
@@ -325,21 +386,7 @@ export async function updateServiceBlock(
     if (result.meta.changes > 0) {
       return { ok: true, value: { revision: input.expectedRevision + 1 } };
     }
-    const [current] = await database
-      .select({ revision: agendaItems.revision })
-      .from(agendaItems)
-      .where(
-        and(
-          eq(agendaItems.id, input.agendaItemId),
-          eq(agendaItems.agendaId, event.agendaId),
-          eq(agendaItems.kind, "service"),
-          eq(agendaItems.placed, true),
-        ),
-      )
-      .limit(1);
-    return current
-      ? { ok: false, error: "agenda_item_changed" }
-      : { ok: false, error: "agenda_item_not_found" };
+    return staleItemError(database, event.agendaId, input.agendaItemId);
   } catch (error: unknown) {
     return { ok: false, error: agendaItemPersistenceError(error) };
   }
@@ -348,95 +395,149 @@ export async function updateServiceBlock(
 export async function unplaceProgramItem(
   database: Database,
   actorUserId: UserId,
-  slug: string,
-  agendaItemId: AgendaItemId,
-): Promise<AgendaWriteResult<{ unplaced: true }>> {
-  const event = await findEventForOrganizer(database, actorUserId, slug);
+  input: AgendaItemActionInput,
+): Promise<AgendaWriteResult<{ unplaced: true; revision: number }>> {
+  const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
   const result = await database
     .update(agendaItems)
     .set({
       placed: false,
-      canceledAt: null,
       revision: sql`${agendaItems.revision} + 1`,
       updatedAt: new Date(),
     })
     .where(
       and(
-        eq(agendaItems.id, agendaItemId),
+        eq(agendaItems.id, input.agendaItemId),
         eq(agendaItems.agendaId, event.agendaId),
         eq(agendaItems.kind, "program"),
         eq(agendaItems.placed, true),
+        eq(agendaItems.revision, input.expectedRevision),
       ),
     );
   return result.meta.changes > 0
-    ? { ok: true, value: { unplaced: true } }
-    : { ok: false, error: "agenda_item_not_found" };
+    ? {
+        ok: true,
+        value: { unplaced: true, revision: input.expectedRevision + 1 },
+      }
+    : staleItemError(database, event.agendaId, input.agendaItemId);
 }
 
 export async function setProgramPlacementCanceled(
   database: Database,
   actorUserId: UserId,
-  slug: string,
-  agendaItemId: AgendaItemId,
+  input: AgendaItemActionInput,
   canceled: boolean,
-): Promise<AgendaWriteResult<{ canceled: boolean }>> {
-  const event = await findEventForOrganizer(database, actorUserId, slug);
+): Promise<
+  AgendaWriteResult<{ canceled: boolean; revision: number; changed: boolean }>
+> {
+  const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
   const now = new Date();
   const result = await database
     .update(agendaItems)
-    .set({ canceledAt: canceled ? now : null, updatedAt: now })
+    .set({
+      canceledAt: canceled ? now : null,
+      revision: sql`${agendaItems.revision} + 1`,
+      updatedAt: now,
+    })
     .where(
       and(
-        eq(agendaItems.id, agendaItemId),
+        eq(agendaItems.id, input.agendaItemId),
         eq(agendaItems.agendaId, event.agendaId),
         eq(agendaItems.kind, "program"),
         eq(agendaItems.placed, true),
+        eq(agendaItems.revision, input.expectedRevision),
         canceled
           ? isNull(agendaItems.canceledAt)
           : isNotNull(agendaItems.canceledAt),
       ),
     );
-  if (result.meta.changes > 0) return { ok: true, value: { canceled } };
+  if (result.meta.changes > 0) {
+    return {
+      ok: true,
+      value: { canceled, revision: input.expectedRevision + 1, changed: true },
+    };
+  }
   const [current] = await database
-    .select({ canceledAt: agendaItems.canceledAt })
+    .select({
+      canceledAt: agendaItems.canceledAt,
+      revision: agendaItems.revision,
+    })
     .from(agendaItems)
     .where(
       and(
-        eq(agendaItems.id, agendaItemId),
+        eq(agendaItems.id, input.agendaItemId),
         eq(agendaItems.agendaId, event.agendaId),
         eq(agendaItems.kind, "program"),
         eq(agendaItems.placed, true),
       ),
     )
     .limit(1);
-  return current && (current.canceledAt !== null) === canceled
-    ? { ok: true, value: { canceled } }
-    : { ok: false, error: "agenda_item_not_found" };
+  if (!current) return { ok: false, error: "agenda_item_not_found" };
+  // One version later and already in the asked state means only this change happened, such as
+  // when its first answer was lost. Any later version holds changes the person has not seen.
+  const alreadyDone =
+    (current.canceledAt !== null) === canceled &&
+    current.revision <= input.expectedRevision + 1;
+  return alreadyDone
+    ? {
+        ok: true,
+        value: { canceled, revision: current.revision, changed: false },
+      }
+    : { ok: false, error: "agenda_item_changed" };
 }
 
 export async function removeServiceBlock(
   database: Database,
   actorUserId: UserId,
-  slug: string,
-  agendaItemId: AgendaItemId,
+  input: AgendaItemActionInput,
 ): Promise<AgendaWriteResult<{ removed: true }>> {
-  const event = await findEventForOrganizer(database, actorUserId, slug);
+  const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
+  // The row stays, so a late retry of the request that added this block cannot add it again.
   const result = await database
-    .delete(agendaItems)
+    .update(agendaItems)
+    .set({
+      placed: false,
+      revision: sql`${agendaItems.revision} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
-        eq(agendaItems.id, agendaItemId),
+        eq(agendaItems.id, input.agendaItemId),
         eq(agendaItems.agendaId, event.agendaId),
         eq(agendaItems.kind, "service"),
         eq(agendaItems.placed, true),
+        eq(agendaItems.revision, input.expectedRevision),
       ),
     );
   return result.meta.changes > 0
     ? { ok: true, value: { removed: true } }
-    : { ok: false, error: "agenda_item_not_found" };
+    : staleItemError(database, event.agendaId, input.agendaItemId);
+}
+
+/** Tells a version conflict apart from a missing item after a conditional write matched no row. */
+async function staleItemError(
+  database: Database,
+  agendaId: string,
+  agendaItemId: AgendaItemId,
+): Promise<{ ok: false; error: AgendaWriteError }> {
+  const [current] = await database
+    .select({ id: agendaItems.id })
+    .from(agendaItems)
+    .where(
+      and(
+        eq(agendaItems.id, agendaItemId),
+        eq(agendaItems.agendaId, agendaId),
+        eq(agendaItems.placed, true),
+      ),
+    )
+    .limit(1);
+  return {
+    ok: false,
+    error: current ? "agenda_item_changed" : "agenda_item_not_found",
+  };
 }
 
 export async function publishAgenda(
@@ -446,12 +547,12 @@ export async function publishAgenda(
 ): Promise<AgendaWriteResult<{ revision: number; deliveryWork: number }>> {
   const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
-  const working = await loadWorkingAgenda(database, event, false);
+  const { working, times } = await loadWorkingAgenda(database, event, false);
   if (working.revision !== input.expectedRevision) {
     return { ok: false, error: "agenda_changed" };
   }
-  const validation = validateForPublication(working.items, event);
-  if (!validation.ok) return { ok: false, error: validation.error };
+  const validation = validateForPublication(working.items);
+  if (!validation.ok) return validation;
 
   const publicationStateRows = await database
     .select({
@@ -522,7 +623,7 @@ export async function publishAgenda(
   const revision = (publicationStateRows[0]?.revision ?? 0) + 1;
   const now = new Date();
   const currentSnapshots = working.items.map((item) =>
-    snapshotItem(item, validation.times.get(item.id)),
+    snapshotItem(item, times.get(item.id)),
   );
   const currentAgendaItemIds = new Set(
     currentSnapshots.map((snapshot) => snapshot.agendaItemId),
@@ -898,38 +999,20 @@ async function loadWorkingAgenda(
         headshotUrl: speakerHeadshotUrl(speaker),
         position: speaker.position,
       })),
+    // Filled in below, once every item is loaded.
+    problems: [] as AgendaItemProblem[],
     conflicts: [] as Array<"room" | "speaker">,
   }));
+  const times = new Map(
+    items.map((item) => [item.id, resolveAgendaTimes(item, event)]),
+  );
+  for (const item of items) {
+    item.problems = publicationProblems(item, times.get(item.id));
+  }
   deriveConflicts(items);
 
   const unplaced = includeEditorOptions
-    ? await database
-        .select({
-          id: programItems.id,
-          title: submissions.title,
-          format: submissions.format,
-          track: tracks.name,
-        })
-        .from(programItems)
-        .innerJoin(submissions, eq(submissions.id, programItems.submissionId))
-        .innerJoin(decisions, eq(decisions.submissionId, submissions.id))
-        .innerJoin(tracks, eq(tracks.id, submissions.trackId))
-        .leftJoin(
-          agendaItems,
-          and(
-            eq(agendaItems.programItemId, programItems.id),
-            eq(agendaItems.placed, true),
-          ),
-        )
-        .where(
-          and(
-            eq(programItems.eventId, event.id),
-            eq(submissions.status, "active"),
-            eq(decisions.status, "accepted"),
-            isNull(agendaItems.id),
-          ),
-        )
-        .orderBy(asc(submissions.title))
+    ? await listUnplacedProgramItems(database, event.id)
     : [];
   const activeRooms = includeEditorOptions
     ? await database
@@ -958,140 +1041,49 @@ async function loadWorkingAgenda(
     ),
   ].sort((left, right) => left.position - right.position);
   return {
-    revision: event.agendaRevision,
-    timezone: event.timezone,
-    startsOn: event.startsOn,
-    endsOn: event.endsOn,
-    rooms: agendaRooms,
-    unplacedProgramItems: unplaced,
-    items,
+    working: {
+      revision: event.agendaRevision,
+      timezone: event.timezone,
+      startsOn: event.startsOn,
+      endsOn: event.endsOn,
+      rooms: agendaRooms,
+      unplacedProgramItems: unplaced,
+      items,
+    },
+    times,
   };
 }
 
-function deriveConflicts(items: WorkingItem[]): void {
-  const active = items.filter((item) => !item.canceled);
-  for (let leftIndex = 0; leftIndex < active.length; leftIndex += 1) {
-    for (
-      let rightIndex = leftIndex + 1;
-      rightIndex < active.length;
-      rightIndex += 1
-    ) {
-      const left = active[leftIndex];
-      const right = active[rightIndex];
-      if (!left || !right || !overlaps(left, right)) continue;
-      if (roomsOverlap(left, right)) addConflict(left, right, "room");
-      const leftUsers = new Set(
-        left.speakers.flatMap((speaker) =>
-          speaker.claimedUserId ? [speaker.claimedUserId] : [],
-        ),
-      );
-      if (
-        right.speakers.some(
-          (speaker) =>
-            speaker.claimedUserId && leftUsers.has(speaker.claimedUserId),
-        )
-      ) {
-        addConflict(left, right, "speaker");
-      }
-    }
-  }
-}
-
-function overlaps(left: WorkingItem, right: WorkingItem): boolean {
-  return (
-    left.startsAtLocal < right.endsAtLocal &&
-    right.startsAtLocal < left.endsAtLocal
-  );
-}
-
-function roomsOverlap(left: WorkingItem, right: WorkingItem): boolean {
-  if (left.serviceScope === "event" || right.serviceScope === "event")
-    return true;
-  return Boolean(left.roomId && left.roomId === right.roomId);
-}
-
-function addConflict(
-  left: WorkingItem,
-  right: WorkingItem,
-  conflict: "room" | "speaker",
-): void {
-  if (!left.conflicts.includes(conflict)) left.conflicts.push(conflict);
-  if (!right.conflicts.includes(conflict)) right.conflicts.push(conflict);
-}
-
-function validateForPublication(
-  items: WorkingItem[],
-  event: { startsOn: string; endsOn: string; timezone: string },
-):
-  | {
-      ok: true;
-      times: Map<string, { startsAt: string; endsAt: string }>;
-    }
-  | { ok: false; error: AgendaWriteError } {
-  const times = new Map<string, { startsAt: string; endsAt: string }>();
-  for (const item of items) {
-    if (!isValidAgendaTimeRange(item)) {
-      return { ok: false, error: "invalid_time_range" };
-    }
-    if (!item.canceled) {
-      if (item.kind === "program" && !item.roomId) {
-        return { ok: false, error: "missing_room" };
-      }
-      if (item.roomId && (!item.roomName || item.roomArchivedAt)) {
-        return { ok: false, error: "archived_reference" };
-      }
-      if (
-        item.kind === "program" &&
-        (!item.programItemId ||
-          item.submissionStatus !== "active" ||
-          item.decisionStatus !== "accepted")
-      ) {
-        return { ok: false, error: "program_item_unavailable" };
-      }
-      if (
-        item.kind === "program" &&
-        (!item.trackName || item.trackArchivedAt)
-      ) {
-        return { ok: false, error: "archived_reference" };
-      }
-    }
-    const start = resolveEventLocalDateTime({
-      localDateTime: item.startsAtLocal,
-      timezone: event.timezone,
-    });
-    const end = resolveEventLocalDateTime({
-      localDateTime: item.endsAtLocal,
-      timezone: event.timezone,
-    });
-    if (start.status === "ambiguous" || end.status === "ambiguous") {
-      return { ok: false, error: "timezone_ambiguous" };
-    }
-    if (
-      start.status === "invalid" ||
-      end.status === "invalid" ||
-      item.startsAtLocal.slice(0, 10) < event.startsOn ||
-      item.endsAtLocal.slice(0, 10) > event.endsOn
-    ) {
-      return { ok: false, error: "invalid_time" };
-    }
-    times.set(item.id, { startsAt: start.iso, endsAt: end.iso });
-  }
-  if (items.some((item) => !item.canceled && item.conflicts.includes("room"))) {
-    return { ok: false, error: "room_conflict" };
-  }
-  if (
-    items.some((item) => !item.canceled && item.conflicts.includes("speaker"))
-  ) {
-    return { ok: false, error: "speaker_conflict" };
-  }
-  return { ok: true, times };
+function listUnplacedProgramItems(database: Database, eventId: string) {
+  return database
+    .select({
+      id: programItems.id,
+      title: submissions.title,
+      format: submissions.format,
+      track: tracks.name,
+      unplacedRevision: sql<number>`coalesce(${agendaItems.revision}, 0)`,
+    })
+    .from(programItems)
+    .innerJoin(submissions, eq(submissions.id, programItems.submissionId))
+    .innerJoin(decisions, eq(decisions.submissionId, submissions.id))
+    .innerJoin(tracks, eq(tracks.id, submissions.trackId))
+    .leftJoin(agendaItems, eq(agendaItems.programItemId, programItems.id))
+    .where(
+      and(
+        eq(programItems.eventId, eventId),
+        eq(submissions.status, "active"),
+        eq(decisions.status, "accepted"),
+        or(isNull(agendaItems.id), eq(agendaItems.placed, false)),
+      ),
+    )
+    .orderBy(asc(submissions.title));
 }
 
 function snapshotItem(
   item: WorkingItem,
-  times: { startsAt: string; endsAt: string } | undefined,
+  times: AgendaTimesResolution | undefined,
 ) {
-  if (!times) throw new Error("Validated agenda time is missing.");
+  if (!times?.ok) throw new Error("Validated agenda time is missing.");
   return {
     id: crypto.randomUUID(),
     agendaItemId: item.id,

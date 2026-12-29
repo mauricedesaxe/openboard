@@ -72,6 +72,7 @@ function inputFor(schema: (typeof schemas)[number]) {
     return {
       slug: "agenda",
       agendaItemId: ids.agendaItemId,
+      expectedRevision: 1,
       roomId: ids.roomId,
     };
   }

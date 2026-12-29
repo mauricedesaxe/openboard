@@ -18,7 +18,13 @@ import {
   submit,
   type LargeEvent,
 } from "./large-event";
-import { callTrpc, signIn, testEnvironment, workerFetch } from "./support";
+import {
+  callTrpc,
+  changeAgendaItem,
+  signIn,
+  testEnvironment,
+  workerFetch,
+} from "./support";
 
 // Intent: the combined QA report's finding that 101 agenda items published but
 // could not be read, and that a published agenda that large refused correction.
@@ -138,7 +144,11 @@ describe("large agendas", () => {
       },
     ];
     for (const [index, correction] of corrections.entries()) {
-      await mutate(correction.procedure, correction.input, owner.cookie);
+      await changeAgendaItem(
+        correction.procedure,
+        correction.input,
+        owner.cookie,
+      );
       const revision = index + 2;
       expect(await publish(event), correction.procedure).toEqual({
         revision,

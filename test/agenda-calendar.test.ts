@@ -97,11 +97,10 @@ describe("shared agenda calendar", () => {
       format: "Talk",
     });
 
-    const durable = replaceAgendaItemId(
-      placedProgram,
-      "temporary-program",
-      "agenda-1",
-    );
+    const durable = replaceAgendaItemId(placedProgram, "temporary-program", {
+      id: "agenda-1",
+      revision: 1,
+    });
     const moved = moveItemInAgenda(durable, {
       agendaItemId: "agenda-1",
       roomId: null,
@@ -112,7 +111,8 @@ describe("shared agenda calendar", () => {
       id: "agenda-1",
       roomName: null,
       startsAtLocal: "2028-08-10T10:00",
-      revision: 2,
+      // An unconfirmed change never takes the number of a stored version.
+      revision: 1.5,
     });
 
     const canceled = setCanceledInAgenda(moved, "agenda-1", true);
@@ -125,6 +125,7 @@ describe("shared agenda calendar", () => {
         title: "Compiler stories",
         format: "Talk",
         track: "Engineering",
+        unplacedRevision: 2.5,
       },
     ]);
   });
@@ -148,7 +149,7 @@ describe("shared agenda calendar", () => {
       serviceTitle: "Lunch break",
       serviceScope: "room",
       roomName: "Main hall",
-      revision: 2,
+      revision: 1.5,
     });
     expect(removeItemFromAgenda(updated, "temporary-service").items).toEqual(
       [],
@@ -228,6 +229,7 @@ function workingAgenda(): WorkingAgenda {
         title: "Compiler stories",
         format: "Talk",
         track: "Engineering",
+        unplacedRevision: 0,
       },
     ],
     items: [],

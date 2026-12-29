@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import {
   agendaItemActionSchema,
+  agendaItemProblemMessages,
   moveAgendaItemSchema,
   placeProgramItemSchema,
   placeServiceBlockSchema,
@@ -319,21 +320,21 @@ export const appRouter = trpc.router({
       .input(placeProgramItemSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await placeProgramItem(ctx.database, ctx.userId, input);
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     placeService: authenticatedProcedure
       .input(placeServiceBlockSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await placeServiceBlock(ctx.database, ctx.userId, input);
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     move: authenticatedProcedure
       .input(moveAgendaItemSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await moveAgendaItem(ctx.database, ctx.userId, input);
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     updateService: authenticatedProcedure
@@ -344,7 +345,7 @@ export const appRouter = trpc.router({
           ctx.userId,
           input,
         );
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     unplaceProgram: authenticatedProcedure
@@ -353,10 +354,9 @@ export const appRouter = trpc.router({
         const result = await unplaceProgramItem(
           ctx.database,
           ctx.userId,
-          input.slug,
-          input.agendaItemId,
+          input,
         );
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     cancel: authenticatedProcedure
@@ -365,11 +365,10 @@ export const appRouter = trpc.router({
         const result = await setProgramPlacementCanceled(
           ctx.database,
           ctx.userId,
-          input.slug,
-          input.agendaItemId,
+          input,
           true,
         );
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     restore: authenticatedProcedure
@@ -378,11 +377,10 @@ export const appRouter = trpc.router({
         const result = await setProgramPlacementCanceled(
           ctx.database,
           ctx.userId,
-          input.slug,
-          input.agendaItemId,
+          input,
           false,
         );
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     removeService: authenticatedProcedure
@@ -391,17 +389,16 @@ export const appRouter = trpc.router({
         const result = await removeServiceBlock(
           ctx.database,
           ctx.userId,
-          input.slug,
-          input.agendaItemId,
+          input,
         );
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     publish: authenticatedProcedure
       .input(publishAgendaSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await publishAgenda(ctx.database, ctx.userId, input);
-        if (!result.ok) throwAgendaWriteError(result.error);
+        if (!result.ok) throwAgendaWriteError(result.error, result.itemTitle);
         return result.value;
       }),
     published: trpc.procedure.input(slugInput).query(async ({ ctx, input }) => {
@@ -1622,7 +1619,17 @@ function throwEventNotFound(): never {
   throw new TRPCError({ code: "NOT_FOUND", message: "Event not found." });
 }
 
-function throwAgendaWriteError(error: AgendaWriteError): never {
+const agendaTimeProblems: ReadonlySet<AgendaWriteError> = new Set([
+  "outside_event_dates",
+  "time_order",
+  "time_repeated",
+  "time_skipped",
+]);
+
+function throwAgendaWriteError(
+  error: AgendaWriteError,
+  itemTitle?: string,
+): never {
   if (error === "not_found") throwEventNotFound();
   if (error === "agenda_item_not_found") {
     throw new TRPCError({
@@ -1630,36 +1637,30 @@ function throwAgendaWriteError(error: AgendaWriteError): never {
       message: "Agenda item not found.",
     });
   }
-  const messages: Partial<Record<AgendaWriteError, string>> = {
-    agenda_changed: "The working agenda changed. Reload it before publishing.",
-    agenda_item_changed:
-      "This agenda item changed. Reload it before saving your changes.",
-    archived_reference:
-      "Restore or replace archived rooms and tracks before publishing.",
-    invalid_time:
-      "Every agenda item needs a valid time within the event dates.",
-    invalid_time_range: "End time must be after start time.",
-    invalid_agenda_item: "Use an agenda item that belongs to this event.",
-    missing_room:
-      "Assign every scheduled session and room-wide block to a room.",
-    program_item_unavailable:
-      "Only an unplaced accepted program item can be scheduled.",
-    room_conflict: "Resolve every room conflict before publishing.",
-    speaker_conflict: "Resolve every speaker conflict before publishing.",
-    timezone_ambiguous: "Choose times that occur once in the event timezone.",
-  };
-  if (error !== "persistence_failed") {
+  if (error === "persistence_failed") {
     throw new TRPCError({
-      code:
-        error === "invalid_time" || error === "invalid_time_range"
-          ? "BAD_REQUEST"
-          : "CONFLICT",
-      message: messages[error] ?? "The agenda cannot be published.",
+      code: "INTERNAL_SERVER_ERROR",
+      message: "The agenda could not be saved.",
     });
   }
+  const messages: Record<typeof error, string> = {
+    ...agendaItemProblemMessages,
+    agenda_changed:
+      "The working agenda changed. Review the latest version, then publish again.",
+    agenda_item_changed:
+      "This agenda item changed since you opened it. Review the latest version before you change it.",
+    invalid_agenda_item: "Use an agenda item that belongs to this event.",
+    program_item_unavailable: itemTitle
+      ? agendaItemProblemMessages.program_item_unavailable
+      : "Only an unplaced accepted program item can be scheduled.",
+    room_conflict: "Resolve every room conflict before publishing.",
+    service_block_deleted:
+      "This block was added and then deleted. Add a new one if you still need it.",
+    speaker_conflict: "Resolve every speaker conflict before publishing.",
+  };
   throw new TRPCError({
-    code: "INTERNAL_SERVER_ERROR",
-    message: "The agenda could not be saved.",
+    code: agendaTimeProblems.has(error) ? "BAD_REQUEST" : "CONFLICT",
+    message: itemTitle ? `“${itemTitle}”: ${messages[error]}` : messages[error],
   });
 }
 
