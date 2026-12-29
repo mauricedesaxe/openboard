@@ -22,7 +22,6 @@ import {
   Route,
   Routes,
   useLocation,
-  useNavigate,
   useParams,
   useSearchParams,
 } from "react-router";
@@ -81,19 +80,21 @@ import { EventHomeLink } from "./EventHomeLink";
 import { AttentionPanel, ReviewerHome, StatusPanel } from "./EventHomePanels";
 import { EventSettingsForm } from "./EventSettingsForm";
 import { Field } from "./Field";
+import { FullPageStatus } from "./FullPageStatus";
 import { MutationStatus } from "./MutationStatus";
 import { ProblemReportAction } from "./ProblemReportAction";
+import { SignInFailureNotice } from "./SignInFailureNotice";
+import { LeaveForSignIn, SignInRoute } from "./SignInPage";
 import { TeamMemberRow } from "./TeamMemberRow";
 import { TimezoneField } from "./TimezoneField";
-import { authClient } from "./auth";
 import {
   didCompleteOnboarding,
   identifyBrowserUser,
-  markBrowserSignInCompleted,
   trackBrowserEvent,
   trackBrowserPageView,
 } from "./browser-telemetry";
 import { deadlineInputError, deadlineInputRange } from "./cfp-deadline";
+import { useCodeRequest, type CodeRequest } from "./code-request";
 import { formatDeadline, formatEventValidationError } from "./event-format";
 import {
   eventSlugFromPath,
@@ -103,7 +104,10 @@ import {
   type NavigationEvent,
   type ReviewPath,
 } from "./event-navigation";
+import { useIdentity, useIdentityNavigate, useSignOut } from "./identity";
+import type { SessionUser } from "./identity-scope";
 import { useMutationStatuses } from "./mutation-feedback";
+import { forgetPrivateReturn, ownHistoryEntry } from "./sign-in-return";
 import { useTRPC } from "./trpc";
 
 const ONBOARDING_REFETCH_INTERVAL_MS = 15_000;
@@ -123,8 +127,8 @@ function pluralize(count: number, singular: string) {
 
 export function App() {
   const location = useLocation();
-  const session = authClient.useSession();
-  useBrowserUser(session.data?.user.id);
+  const { user } = useIdentity();
+  useBrowserUser(user?.id);
   useEffect(() => {
     trackBrowserPageView();
     window.scrollTo({ left: 0, top: 0 });
@@ -139,68 +143,38 @@ export function App() {
           <Route path="/*" element={<SessionApp />} />
         </Routes>
       </Suspense>
-      <ProblemReportAction signedIn={Boolean(session.data)} />
+      <ProblemReportAction signedIn={Boolean(user)} />
     </>
   );
 }
 
 function SessionApp() {
-  const session = authClient.useSession();
-  const location = useLocation();
+  const { retry, unavailable, user } = useIdentity();
 
-  if (session.isPending) {
-    return <FullPageStatus label="Opening your board" />;
-  }
-
-  if (session.error) {
-    return <SessionUnavailable />;
-  }
+  if (unavailable) return <SessionUnavailable onRetry={retry} />;
+  if (user === undefined) return <FullPageStatus label="Opening your board" />;
 
   return (
     <Routes>
       <Route
         path="/invitations/:secret"
         element={
-          <InvitationPage
-            email={session.data?.user.email}
-            signedIn={Boolean(session.data)}
-          />
+          <InvitationPage email={user?.email} signedIn={Boolean(user)} />
         }
       />
       <Route
         path="/speaker-invitations/:secret"
         element={
-          <SpeakerInvitationPage
-            email={session.data?.user.email}
-            signedIn={Boolean(session.data)}
-          />
+          <SpeakerInvitationPage email={user?.email} signedIn={Boolean(user)} />
         }
       />
-      <Route
-        path="/sign-in"
-        element={<SignInRoute signedIn={Boolean(session.data)} />}
-      />
+      <Route path="/sign-in" element={<SignInRoute user={user} />} />
       <Route
         path="/*"
-        element={
-          session.data ? (
-            <AuthenticatedApp email={session.data.user.email} />
-          ) : (
-            <Navigate
-              to={`/sign-in?returnTo=${encodeURIComponent(`${location.pathname}${location.search}`)}`}
-              replace
-            />
-          )
-        }
+        element={user ? <AuthenticatedApp user={user} /> : <LeaveForSignIn />}
       />
     </Routes>
   );
-}
-
-function SignInRoute({ signedIn }: { signedIn: boolean }) {
-  const [searchParams] = useSearchParams();
-  const returnTo = safeReturnTo(searchParams.get("returnTo"));
-  return signedIn ? <Navigate to={returnTo} replace /> : <SignInPage />;
 }
 
 function useBrowserUser(userId: string | undefined) {
@@ -209,10 +183,11 @@ function useBrowserUser(userId: string | undefined) {
   }, [userId]);
 }
 
-function AuthenticatedApp({ email }: { email: string }) {
+function AuthenticatedApp({ user }: { user: SessionUser }) {
+  const { email, id: userId } = user;
   const trpc = useTRPC();
   const location = useLocation();
-  const navigate = useNavigate();
+  const navigate = useIdentityNavigate();
   const events = useQuery(trpc.events.list.queryOptions());
   const activeSubmissionId = location.pathname.match(
     /^\/submissions\/([^/]+)(?:\/|$)/,
@@ -236,21 +211,12 @@ function AuthenticatedApp({ email }: { email: string }) {
         }
       : undefined);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [signOutState, setSignOutState] = useState<
-    | { status: "idle" }
-    | { status: "pending" }
-    | { status: "error"; message: string }
-  >({ status: "idle" });
-  async function signOut() {
-    setSignOutState({ status: "pending" });
-    const result = await authClient.signOut();
-    if (result.error) {
-      setSignOutState({
-        status: "error",
-        message: result.error.message ?? "Sign out failed. Try again.",
-      });
-    }
-  }
+  const signOut = useSignOut();
+  useEffect(() => forgetPrivateReturn(window.sessionStorage), []);
+  useEffect(
+    () => ownHistoryEntry(window.history, userId),
+    [location.key, userId],
+  );
   return (
     <div className={`app-shell ${activeEvent ? "event-shell" : ""}`}>
       <header className="mobile-topbar">
@@ -282,14 +248,14 @@ function AuthenticatedApp({ email }: { email: string }) {
           email={email}
           events={events.data ?? []}
           onNavigate={() => setDrawerOpen(false)}
-          onSignOut={() => void signOut()}
+          onSignOut={() => void signOut.start()}
           onSwitch={(slug) => {
             const target = events.data?.find((event) => event.slug === slug);
-            if (target)
-              void navigate(eventSwitchPath(location.pathname, target));
+            if (target) navigate(eventSwitchPath(location.pathname, target));
             setDrawerOpen(false);
           }}
-          signOutPending={signOutState.status === "pending"}
+          signOutError={signOut.error}
+          signOutPending={signOut.pending}
         />
         {activeEvent && (
           <div className="drawer-event-navigation">
@@ -356,6 +322,7 @@ function AppNavigation({
   onNavigate,
   onSignOut,
   onSwitch,
+  signOutError,
   signOutPending,
 }: {
   activeEvent: NavigationEvent | undefined;
@@ -364,6 +331,7 @@ function AppNavigation({
   onNavigate: () => void;
   onSignOut: () => void;
   onSwitch: (slug: string) => void;
+  signOutError: string | undefined;
   signOutPending: boolean;
 }) {
   const switcherEvents =
@@ -418,6 +386,11 @@ function AppNavigation({
         >
           {signOutPending ? "Signing out…" : "Sign out"}
         </button>
+        {signOutError && (
+          <p className="form-error" role="alert">
+            {signOutError}
+          </p>
+        )}
       </div>
     </>
   );
@@ -533,243 +506,6 @@ function EventNavigation({
   );
 }
 
-function SignInPage() {
-  const [searchParams] = useSearchParams();
-  const returnTo = safeReturnTo(searchParams.get("returnTo"));
-  const [pendingEmail] = useState(() =>
-    window.sessionStorage.getItem(pendingSignInKey(returnTo)),
-  );
-  const invitationSignIn =
-    returnTo.startsWith("/invitations/") ||
-    returnTo.startsWith("/speaker-invitations/");
-  const proposalSignIn = /^\/events\/[^/]+\/cfp$/.test(returnTo);
-  const [email, setEmail] = useState(
-    pendingEmail ?? searchParams.get("email") ?? "",
-  );
-  const [code, setCode] = useState("");
-  const [step, setStep] = useState<"email" | "code">(
-    pendingEmail ? "code" : "email",
-  );
-  const [devCode, setDevCode] = useState<string>();
-  const [error, setError] = useState<string>();
-  const [sendingCode, setSendingCode] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-
-  useEffect(() => {
-    if (!pendingEmail || !import.meta.env.DEV) return;
-    void fetchCapturedAuthCode(pendingEmail).then(setDevCode);
-  }, [pendingEmail]);
-
-  async function requestCode(event: FormEvent) {
-    event.preventDefault();
-    await sendCode();
-  }
-
-  async function sendCode() {
-    setSendingCode(true);
-    setError(undefined);
-    setCode("");
-    setDevCode(undefined);
-    const result = await beginEmailSignIn(email, returnTo);
-    setSendingCode(false);
-
-    if (result.error) {
-      setError("The code could not be sent. Try again.");
-      return;
-    }
-
-    setStep("code");
-    if (import.meta.env.DEV) {
-      setDevCode(await fetchCapturedAuthCode(email));
-    }
-  }
-
-  function useAnotherEmail() {
-    setStep("email");
-    setCode("");
-    setDevCode(undefined);
-    setError(undefined);
-    window.sessionStorage.removeItem(pendingSignInKey(returnTo));
-  }
-
-  async function verifyCode(event: FormEvent) {
-    event.preventDefault();
-    setVerifying(true);
-    setError(undefined);
-    const result = await authClient.signIn.emailOtp({ email, otp: code });
-    setVerifying(false);
-
-    if (result.error) {
-      setCode("");
-      setError(
-        "That code is invalid or expired. Request a new code if needed.",
-      );
-      return;
-    }
-
-    markBrowserSignInCompleted();
-    window.sessionStorage.removeItem(pendingSignInKey(returnTo));
-  }
-
-  return (
-    <main className="signin-page">
-      <section className="signin-intro">
-        <div className="eyebrow">Program operations, one connected board</div>
-        <h1>
-          Build the event.
-          <br />
-          Keep the thread.
-        </h1>
-        <p>
-          Move from proposals to a published agenda without losing the people,
-          decisions, or details between them.
-        </p>
-        <div className="route-line" aria-hidden="true">
-          <span>CFP</span>
-          <i />
-          <span>Review</span>
-          <i />
-          <span>Agenda</span>
-          <i />
-          <span>Ready</span>
-        </div>
-      </section>
-      <section className="signin-panel">
-        <div className="panel-number">01</div>
-        <div>
-          <div className="eyebrow">
-            {invitationSignIn
-              ? "Invitation access"
-              : proposalSignIn
-                ? "Proposal access"
-                : "Owner access"}
-          </div>
-          <h2>
-            {step === "email" ? "Start with your email" : "Check your inbox"}
-          </h2>
-          <p className="muted">
-            {step === "email"
-              ? "We’ll send a short-lived code. No password to remember."
-              : `Enter the six-digit code sent to ${email}.`}
-          </p>
-        </div>
-        {step === "email" ? (
-          <form onSubmit={(event) => void requestCode(event)}>
-            <Field label="Work email" name="email">
-              <input
-                autoComplete="email"
-                id="email"
-                name="email"
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="you@example.com"
-                required
-                type="email"
-                value={email}
-              />
-            </Field>
-            <button
-              className="primary-button"
-              disabled={sendingCode}
-              type="submit"
-            >
-              {sendingCode ? "Sending…" : "Send sign-in code"}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={(event) => void verifyCode(event)}>
-            {devCode && (
-              <div className="dev-code">
-                Local code: <strong>{devCode}</strong>
-              </div>
-            )}
-            <Field label="Sign-in code" name="code">
-              <input
-                autoComplete="one-time-code"
-                id="code"
-                inputMode="numeric"
-                maxLength={6}
-                name="code"
-                onChange={(event) => setCode(event.target.value)}
-                pattern="[0-9]{6}"
-                placeholder="000000"
-                required
-                value={code}
-              />
-            </Field>
-            <div className="code-actions">
-              <button
-                className="primary-button"
-                disabled={sendingCode || verifying}
-                type="submit"
-              >
-                {verifying
-                  ? "Verifying…"
-                  : invitationSignIn
-                    ? "Continue to invitation"
-                    : proposalSignIn
-                      ? "Return to proposal"
-                      : "Open my board"}
-              </button>
-              <button
-                className="text-button"
-                disabled={sendingCode || verifying}
-                onClick={() => void sendCode()}
-                type="button"
-              >
-                {sendingCode ? "Resending…" : "Resend code"}
-              </button>
-              <button
-                className="text-button"
-                disabled={sendingCode || verifying}
-                onClick={useAnotherEmail}
-                type="button"
-              >
-                Use another email
-              </button>
-            </div>
-          </form>
-        )}
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-      </section>
-    </main>
-  );
-}
-
-function pendingSignInKey(returnTo: string): string {
-  return `openboard:pending-sign-in:${returnTo}`;
-}
-
-async function beginEmailSignIn(email: string, returnTo: string) {
-  const result = await authClient.emailOtp.sendVerificationOtp({
-    email,
-    type: "sign-in",
-  });
-  if (!result.error) {
-    window.sessionStorage.setItem(pendingSignInKey(returnTo), email);
-  }
-  return result;
-}
-
-async function fetchCapturedAuthCode(
-  email: string,
-): Promise<string | undefined> {
-  const response = await fetch(
-    `/api/dev/auth-code?email=${encodeURIComponent(email)}`,
-  );
-  if (!response.ok) return;
-  const captured: unknown = await response.json();
-  return typeof captured === "object" &&
-    captured !== null &&
-    "code" in captured &&
-    typeof captured.code === "string"
-    ? captured.code
-    : undefined;
-}
-
 function EventIndex() {
   const trpc = useTRPC();
   const events = useQuery(trpc.events.list.queryOptions());
@@ -865,7 +601,7 @@ function EventIndex() {
 }
 
 function CreateEventPage() {
-  const navigate = useNavigate();
+  const navigate = useIdentityNavigate();
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const createEvent = useMutation(
@@ -873,7 +609,7 @@ function CreateEventPage() {
       onSuccess: async (event) => {
         trackBrowserEvent("event_created");
         await queryClient.invalidateQueries(trpc.events.list.queryFilter());
-        void navigate(eventHomePath(event.slug));
+        navigate(eventHomePath(event.slug));
       },
     }),
   );
@@ -4607,7 +4343,8 @@ function InvitationPage({
   signedIn: boolean;
 }) {
   const { secret = "" } = useParams();
-  const navigate = useNavigate();
+  const { signOut } = useIdentity();
+  const navigate = useIdentityNavigate();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const invitation = useQuery(trpc.invitations.get.queryOptions({ secret }));
@@ -4625,7 +4362,7 @@ function InvitationPage({
         await queryClient.invalidateQueries(
           trpc.events.get.queryFilter({ slug: result.eventSlug }),
         );
-        void navigate(eventHomePath(result.eventSlug), { replace: true });
+        navigate(eventHomePath(result.eventSlug), { replace: true });
       },
     }),
   );
@@ -4692,12 +4429,9 @@ function InvitationPage({
   const emailMismatch = signedIn && email !== invitation.data.email;
   async function signInWithInvitedEmail() {
     setSwitchAccount({ status: "pending" });
-    const result = await authClient.signOut();
-    if (result.error) {
-      setSwitchAccount({
-        status: "error",
-        message: result.error.message ?? "Sign out failed. Try again.",
-      });
+    const result = await signOut();
+    if (!result.ok) {
+      setSwitchAccount({ status: "error", message: result.message });
       return;
     }
     window.location.assign(signInUrl);
@@ -4779,7 +4513,8 @@ function SpeakerInvitationPage({
   signedIn: boolean;
 }) {
   const { secret = "" } = useParams();
-  const navigate = useNavigate();
+  const { signOut } = useIdentity();
+  const navigate = useIdentityNavigate();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const invitation = useQuery(
@@ -4801,7 +4536,7 @@ function SpeakerInvitationPage({
             submissionId: result.submissionId,
           }),
         );
-        void navigate(`/submissions/${result.submissionId}`, { replace: true });
+        navigate(`/submissions/${result.submissionId}`, { replace: true });
       },
     }),
   );
@@ -4850,12 +4585,9 @@ function SpeakerInvitationPage({
   const emailMismatch = signedIn && email !== invitation.data.email;
   async function signInWithInvitedSpeakerEmail() {
     setSwitchAccount({ status: "pending" });
-    const result = await authClient.signOut();
-    if (result.error) {
-      setSwitchAccount({
-        status: "error",
-        message: result.error.message ?? "Sign out failed. Try again.",
-      });
+    const result = await signOut();
+    if (!result.ok) {
+      setSwitchAccount({ status: "error", message: result.message });
       return;
     }
     window.location.assign(signInUrl);
@@ -6515,12 +6247,36 @@ function SubmissionSpeakerManager({
   );
 }
 
+function SubmitProposalButton({
+  signIn,
+  submitting,
+}: {
+  signIn: CodeRequest;
+  submitting: boolean;
+}) {
+  const { unavailable, user } = useIdentity();
+  const readingSession = user === undefined && !unavailable;
+  const waitingToSignIn = signIn.sending || (!user && signIn.wait > 0);
+  let label = user ? "Submit proposal" : "Sign in and submit";
+  if (submitting) label = "Submitting…";
+  if (signIn.sending) label = "Sending code…";
+  return (
+    <button
+      className="primary-button"
+      disabled={submitting || readingSession || waitingToSignIn}
+      type="submit"
+    >
+      {label}
+    </button>
+  );
+}
+
 function PublicCfpPage() {
   const { slug = "" } = useParams();
-  const navigate = useNavigate();
+  const navigate = useIdentityNavigate();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const session = authClient.useSession();
+  const { user } = useIdentity();
   const cfp = useQuery(
     trpc.cfps.publicByEventSlug.queryOptions(
       { slug },
@@ -6531,7 +6287,8 @@ function PublicCfpPage() {
     loadProposalDraft(slug),
   );
   const [proposalError, setProposalError] = useState<string>();
-  const [signInPending, setSignInPending] = useState(false);
+  const signInReturn = `/events/${slug}/cfp`;
+  const signIn = useCodeRequest(signInReturn);
   const [selectedFiles, setSelectedFiles] = useState<
     Record<string, LocalProposalFile>
   >({});
@@ -6556,7 +6313,7 @@ function PublicCfpPage() {
         const deliveryQuery = submission.invitationDeliveryFailed
           ? "?invitationDelivery=failed"
           : "";
-        void navigate(`/submissions/${submission.id}${deliveryQuery}`);
+        navigate(`/submissions/${submission.id}${deliveryQuery}`);
       },
       onError: () => {
         setDraft((current) => ({ ...current, submitAfterSignIn: false }));
@@ -6634,7 +6391,7 @@ function PublicCfpPage() {
   useEffect(() => {
     if (
       draft.submitAfterSignIn &&
-      session.data &&
+      user &&
       cfp.data &&
       restoredFileDraftId === draft.clientDraftId &&
       !submit.isPending &&
@@ -6648,7 +6405,7 @@ function PublicCfpPage() {
     draft.submitAfterSignIn,
     draft.clientDraftId,
     restoredFileDraftId,
-    session.data,
+    user,
     submit.isPending,
   ]);
 
@@ -6707,7 +6464,7 @@ function PublicCfpPage() {
   }
 
   async function submitWithFiles() {
-    if (!cfp.data || !session.data) return;
+    if (!cfp.data || !user) return;
     setFileError(undefined);
     const visible = visibleCustomFields(cfp.data.customFields, customAnswers);
     const nextFileAnswers = { ...draft.fileAnswers };
@@ -6777,20 +6534,13 @@ function PublicCfpPage() {
     }
     setProposalError(undefined);
 
-    if (!session.data) {
-      const returnTo = `/events/${slug}/cfp`;
+    if (!user) {
       const pendingDraft = { ...draft, submitAfterSignIn: true };
       const speakerEmail = parsed.value.proposedSpeakers[0]!.email;
-      setSignInPending(true);
-      const result = await beginEmailSignIn(speakerEmail, returnTo);
-      setSignInPending(false);
-      if (result.error) {
-        setProposalError("The sign-in code could not be sent. Try again.");
-        return;
-      }
+      if (!(await signIn.send(speakerEmail))) return;
       setDraft(pendingDraft);
       window.localStorage.setItem(draftKey, JSON.stringify(pendingDraft));
-      void navigate(`/sign-in?returnTo=${encodeURIComponent(returnTo)}`);
+      navigate(`/sign-in?returnTo=${encodeURIComponent(signInReturn)}`);
       return;
     }
 
@@ -7041,26 +6791,19 @@ function PublicCfpPage() {
                   Continue
                 </button>
               ) : (
-                <button
-                  className="primary-button"
-                  disabled={
-                    submit.isPending ||
-                    uploadFile.isPending ||
-                    session.isPending ||
-                    signInPending
-                  }
-                  type="submit"
-                >
-                  {signInPending
-                    ? "Sending code…"
-                    : submit.isPending || uploadFile.isPending
-                      ? "Submitting…"
-                      : session.data
-                        ? "Submit proposal"
-                        : "Sign in and submit"}
-                </button>
+                <SubmitProposalButton
+                  signIn={signIn}
+                  submitting={submit.isPending || uploadFile.isPending}
+                />
               )}
             </div>
+            {signIn.failure && (
+              <SignInFailureNotice
+                action="Ask for a code again"
+                failure={signIn.failure}
+                secondsLeft={signIn.wait}
+              />
+            )}
             {(proposalError || fileError || submit.error) && (
               <p className="form-error" role="alert">
                 {proposalError ?? fileError ?? submit.error?.message}
@@ -7253,24 +6996,11 @@ function cfpValidationError(
   };
 }
 
-function FullPageStatus({ label }: { label: string }) {
-  return (
-    <main className="full-status">
-      <span className="pulse" />
-      {label}
-    </main>
-  );
-}
-
-function SessionUnavailable() {
+function SessionUnavailable({ onRetry }: { onRetry: () => void }) {
   return (
     <main className="full-status">
       <span>We couldn’t check your session.</span>
-      <button
-        className="text-button"
-        onClick={() => window.location.reload()}
-        type="button"
-      >
+      <button className="text-button" onClick={onRetry} type="button">
         Try again
       </button>
     </main>
@@ -7284,8 +7014,4 @@ function BoardStatus({ detail, label }: { detail?: string; label: string }) {
       {detail && <p>{detail}</p>}
     </section>
   );
-}
-
-function safeReturnTo(value: string | null): string {
-  return value?.startsWith("/") && !value.startsWith("//") ? value : "/";
 }
