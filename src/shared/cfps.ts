@@ -186,6 +186,8 @@ export type CfpDefinitionInput = z.infer<typeof cfpDefinitionInputSchema>;
 export const existingCfpDefinitionInputSchema = cfpDefinitionInputSchema.extend(
   {
     expectedDeadline: z.iso.datetime({ offset: true }),
+    /** Absent only from a page loaded before revisions were introduced. */
+    expectedRevision: z.number().int().positive().optional(),
   },
 );
 
@@ -198,6 +200,7 @@ export const cfpStatusSchema = z.enum(["draft", "open"]);
 export const cfpSchema = cfpDefinitionInputSchema.extend({
   id: z.string().transform((value) => value as CfpId),
   status: cfpStatusSchema,
+  revision: z.number().int().positive(),
   structureLocked: z.boolean(),
 });
 
@@ -212,6 +215,7 @@ export const cfpFormContractSchema = z.object({
     timezone: z.string(),
   }),
   cfpId: z.string().transform((value) => value as CfpId),
+  formRevision: z.number().int().positive(),
   name: z.string(),
   deadline: z.iso.datetime({ offset: true }),
   coreFields: z.object({
