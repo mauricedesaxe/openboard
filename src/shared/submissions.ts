@@ -88,10 +88,37 @@ export const replaceSubmissionSpeakerInvitationSchema =
     replacesInvitationId: z.uuid().transform((value) => value as InvitationId),
   });
 
+const reviewedAnswerSchema = z.object({
+  label: z.string(),
+  answer: z.string().optional(),
+});
+
+const proposalFormReviewSchema = z.object({
+  cleared: z.array(reviewedAnswerSchema),
+  removed: z.array(reviewedAnswerSchema),
+  added: z.array(z.string()),
+  reworded: z.array(z.object({ from: z.string(), to: z.string() })),
+});
+
+export type ProposalFormReview = z.infer<typeof proposalFormReviewSchema>;
+
 export const proposalDraftSchema = z.object({
   clientDraftId: z.uuid(),
   submitAfterSignIn: z.boolean().default(false),
-  formRevision: z.number().int().positive().optional(),
+  form: z
+    .object({
+      cfpId: z.string(),
+      formRevision: z.number().int().positive(),
+      questions: z.array(
+        z.object({
+          key: z.string(),
+          label: z.string(),
+          type: z.enum(["short_text", "long_text", "single_select", "file"]),
+        }),
+      ),
+    })
+    .optional(),
+  formReview: proposalFormReviewSchema.optional(),
   step: z.number().int().min(0).max(2),
   coreAnswers: z.object({
     abstract: z.string(),

@@ -76,10 +76,12 @@ import {
 } from "../shared/submissions";
 import { currentTimezoneName, isSupportedTimezone } from "../shared/timezones";
 
+import { CfpConflictNotice } from "./CfpConflictNotice";
 import { EventHomeLink } from "./EventHomeLink";
 import { AttentionPanel, ReviewerHome, StatusPanel } from "./EventHomePanels";
 import { EventSettingsForm } from "./EventSettingsForm";
 import { Field } from "./Field";
+import { FormChangedNotice } from "./FormChangedNotice";
 import { FullPageStatus } from "./FullPageStatus";
 import { MutationStatus } from "./MutationStatus";
 import { ProblemReportAction } from "./ProblemReportAction";
@@ -94,6 +96,12 @@ import {
   trackBrowserPageView,
 } from "./browser-telemetry";
 import { deadlineInputError, deadlineInputRange } from "./cfp-deadline";
+import {
+  cfpBlankBuilderKey,
+  initialCfpBuilderKeys,
+  nextCfpBuilderKeys,
+  type SavedCfp,
+} from "./cfp-reconciliation";
 import { useCodeRequest, type CodeRequest } from "./code-request";
 import { formatDeadline, formatEventValidationError } from "./event-format";
 import {
@@ -107,8 +115,10 @@ import {
 import { useIdentity, useIdentityNavigate, useSignOut } from "./identity";
 import type { SessionUser } from "./identity-scope";
 import { useMutationStatuses } from "./mutation-feedback";
+import { answersForm, draftForForm } from "./proposal-form-changes";
 import { forgetPrivateReturn, ownHistoryEntry } from "./sign-in-return";
-import { useTRPC } from "./trpc";
+import { useTRPC, useTRPCClient } from "./trpc";
+import { useCfpEditConflict } from "./use-cfp-edit-conflict";
 
 const ONBOARDING_REFETCH_INTERVAL_MS = 15_000;
 const FILE_ENCODING_CHUNK_BYTES = 32_768;
@@ -281,7 +291,7 @@ function AuthenticatedApp({ user }: { user: SessionUser }) {
           <Route path="events/:slug/rooms" element={<RoomsPage />} />
           <Route
             path={`events/:slug/${ORGANIZER_CFP_AREA}`}
-            element={<CfpManagePage />}
+            element={<CfpManageRoute />}
           />
           <Route path="events/:slug/review/*" element={<ReviewPage />} />
           <Route path="events/:slug/agenda" element={<AgendaPage />} />
@@ -4125,11 +4135,25 @@ function FocusedOptionPage({
   );
 }
 
-function CfpManagePage() {
+function CfpManageRoute() {
   const { slug = "" } = useParams();
+  // The event switcher keeps this route mounted, and unsaved edits belong to
+  // one event.
+  return <CfpManagePage key={slug} slug={slug} />;
+}
+
+function CfpManagePage({ slug }: { slug: string }) {
   const trpc = useTRPC();
   const event = useQuery(trpc.events.get.queryOptions({ slug }));
   const cfp = useQuery(trpc.cfps.getSetup.queryOptions({ slug }));
+  const [shownKeys, setShownKeys] = useState(initialCfpBuilderKeys);
+  const builderKeys = cfp.data
+    ? nextCfpBuilderKeys(shownKeys, {
+        ...(cfp.data.draft ? { draftId: cfp.data.draft.id } : {}),
+        ...(cfp.data.open ? { openId: cfp.data.open.id } : {}),
+      })
+    : shownKeys;
+  if (builderKeys !== shownKeys) setShownKeys(builderKeys);
 
   if (event.isPending || cfp.isPending) {
     return <FullPageStatus label="Opening CFP management" />;
@@ -4160,7 +4184,7 @@ function CfpManagePage() {
       {cfp.data.open && (
         <CfpBuilder
           cfp={cfp.data.open}
-          key="open-cfp"
+          key={builderKeys.byCfpId[cfp.data.open.id]}
           endsOn={event.data.endsOn}
           slug={slug}
           startsOn={event.data.startsOn}
@@ -4169,7 +4193,11 @@ function CfpManagePage() {
       )}
       <CfpBuilder
         cfp={cfp.data.draft}
-        key={`draft-${cfp.data.open?.id ?? "none"}`}
+        key={
+          cfp.data.draft
+            ? builderKeys.byCfpId[cfp.data.draft.id]
+            : cfpBlankBuilderKey(builderKeys)
+        }
         endsOn={event.data.endsOn}
         slug={slug}
         startsOn={event.data.startsOn}
@@ -4926,10 +4954,7 @@ function CfpBuilder({
   timezone,
 }: {
   cfp:
-    | (CfpDefinitionInput & {
-        id: string;
-        status: "draft" | "open";
-        structureLocked: boolean;
+    | (SavedCfp & {
         publicationStatus: "draft" | "open" | "closed";
         publicationStatusRefreshMs?: number | null;
       })
@@ -4957,11 +4982,30 @@ function CfpBuilder({
       timezone,
     }),
   );
-  const [expectedDeadline, setExpectedDeadline] = useState(cfp?.deadline);
   const [validationError, setValidationError] = useState<{
     message: string;
     path: (string | number)[];
   }>();
+
+  const edits = useCfpEditConflict({
+    cfp,
+    definition,
+    replaceDefinition: (next) => {
+      setDefinition(next);
+      if (next.deadline !== definition.deadline) {
+        setDeadlineLocalDateTime(
+          isoToEventLocalDateTime({ instant: next.deadline, timezone }),
+        );
+      }
+    },
+    slug,
+  });
+
+  async function handleSaved(saved: SavedCfp) {
+    edits.markSaved(saved);
+    await refresh();
+  }
+
   const refresh = async () => {
     await queryClient.invalidateQueries(
       trpc.cfps.getSetup.queryFilter({ slug }),
@@ -4975,26 +5019,23 @@ function CfpBuilder({
   };
   const create = useMutation(
     trpc.cfps.createDraft.mutationOptions({
-      onSuccess: async (saved) => {
-        setExpectedDeadline(saved.deadline);
-        await refresh();
-      },
+      onSuccess: handleSaved,
+      onError: edits.handleSaveError,
     }),
   );
   const update = useMutation(
     trpc.cfps.updateDraft.mutationOptions({
-      onSuccess: async (saved) => {
-        setExpectedDeadline(saved.deadline);
-        await refresh();
-      },
+      onSuccess: handleSaved,
+      onError: edits.handleSaveError,
     }),
   );
   const open = useMutation(
     trpc.cfps.open.mutationOptions({
-      onSuccess: async () => {
+      onSuccess: async (saved) => {
         trackBrowserEvent("cfp_published");
-        await refresh();
+        await handleSaved(saved);
       },
+      onError: edits.handleSaveError,
     }),
   );
   const cfpStatus = useMutationStatuses([
@@ -5049,6 +5090,11 @@ function CfpBuilder({
   function parsedDefinition(input: {
     allowStoredDeadline: boolean;
   }): CfpDefinitionInput | undefined {
+    const undecided = edits.undecidedMessage();
+    if (undecided) {
+      setValidationError({ message: undecided, path: [] });
+      return undefined;
+    }
     const resolution = resolveEventLocalDateTime({
       localDateTime: deadlineLocalDateTime,
       timezone,
@@ -5095,10 +5141,12 @@ function CfpBuilder({
     });
     if (!parsed) return;
     if (cfp) {
+      const expected = edits.startSave(cfp);
+      if (!expected) return;
       update.mutate({
         slug,
         cfpId: cfp.id,
-        expectedDeadline: expectedDeadline ?? parsed.deadline,
+        ...expected,
         ...parsed,
       });
     } else create.mutate({ slug, ...parsed });
@@ -5114,11 +5162,12 @@ function CfpBuilder({
       });
       return;
     }
-
+    const expected = edits.startSave(cfp);
+    if (!expected) return;
     open.mutate({
       slug,
       cfpId: cfp.id,
-      expectedDeadline: expectedDeadline ?? parsed.deadline,
+      ...expected,
       ...parsed,
     });
   }
@@ -5244,6 +5293,7 @@ function CfpBuilder({
             <CommaSeparatedInput
               disabled={cfp?.structureLocked}
               id={`cfp-formats-${formId}`}
+              key={edits.replacedCount}
               initialValues={definition.formats}
               onValuesChange={(formats) =>
                 setDefinition((current) => ({
@@ -5300,7 +5350,7 @@ function CfpBuilder({
               field={field}
               idPrefix={formId}
               index={index}
-              key={index}
+              key={`${edits.replacedCount}-${index}`}
               validationMessage={
                 validationError?.path[0] === "customFields" &&
                 validationError.path[1] === index
@@ -5317,7 +5367,18 @@ function CfpBuilder({
             />
           ))}
         </fieldset>
-        {cfpStatus.error && <MutationStatus error={cfpStatus.error} />}
+        <CfpConflictNotice
+          conflict={edits.conflict}
+          formId={formId}
+          onChoose={(part, version) => {
+            setValidationError(undefined);
+            edits.chooseVersion(part, version);
+          }}
+          timezone={timezone}
+        />
+        {cfpStatus.error && !edits.conflict && (
+          <MutationStatus error={cfpStatus.error} />
+        )}
         {cfpStatus.success && <MutationStatus success={cfpStatus.success} />}
         {(validationError?.path[0] !== "customFields" || cfpStatus.error) &&
           validationError && (
@@ -6286,6 +6347,8 @@ function PublicCfpPage() {
   const [draft, setDraft] = useState<ProposalDraft>(() =>
     loadProposalDraft(slug),
   );
+  const tiedDraft = draftForForm(draft, cfp.data);
+  if (tiedDraft !== draft) setDraft(tiedDraft);
   const [proposalError, setProposalError] = useState<string>();
   const signInReturn = `/events/${slug}/cfp`;
   const signIn = useCodeRequest(signInReturn);
@@ -6295,6 +6358,7 @@ function PublicCfpPage() {
   const [restoredFileDraftId, setRestoredFileDraftId] = useState<string>();
   const [fileError, setFileError] = useState<string>();
   const pendingSubmissionStarted = useRef(false);
+  const trpcClient = useTRPCClient();
   const draftKey = proposalDraftKey(slug);
   const submit = useMutation(
     trpc.submissions.submit.mutationOptions({
@@ -6315,8 +6379,9 @@ function PublicCfpPage() {
           : "";
         navigate(`/submissions/${submission.id}${deliveryQuery}`);
       },
-      onError: () => {
+      onError: async () => {
         setDraft((current) => ({ ...current, submitAfterSignIn: false }));
+        await loadChangedForm();
       },
     }),
   );
@@ -6346,6 +6411,18 @@ function PublicCfpPage() {
       current = false;
     };
   }, [draft.clientDraftId]);
+
+  async function loadChangedForm(): Promise<boolean> {
+    const latest = await trpcClient.cfps.publicByEventSlug
+      .query({ slug })
+      .catch(() => undefined);
+    if (!latest) return false;
+    queryClient.setQueryData(
+      trpc.cfps.publicByEventSlug.queryKey({ slug }),
+      latest,
+    );
+    return !answersForm(draft, latest);
+  }
 
   function proposalInput() {
     if (!cfp.data) {
@@ -6509,9 +6586,11 @@ function PublicCfpPage() {
         slug,
         cfpId: cfp.data.cfpId,
         clientDraftId: draft.clientDraftId,
+        formRevision: cfp.data.formRevision,
         ...parsed.data,
       });
     } catch (error) {
+      if (await loadChangedForm()) return;
       setFileError(
         error instanceof Error
           ? error.message
@@ -6519,6 +6598,11 @@ function PublicCfpPage() {
       );
     }
   }
+
+  const problem =
+    proposalError ??
+    fileError ??
+    (draft.formReview ? undefined : submit.error?.message);
 
   async function advance(event: FormEvent) {
     event.preventDefault();
@@ -6533,9 +6617,15 @@ function PublicCfpPage() {
       return;
     }
     setProposalError(undefined);
+    setDraft((current) => ({ ...current, formReview: undefined }));
+    submit.reset();
 
     if (!user) {
-      const pendingDraft = { ...draft, submitAfterSignIn: true };
+      const pendingDraft = {
+        ...draft,
+        formReview: undefined,
+        submitAfterSignIn: true,
+      };
       const speakerEmail = parsed.value.proposedSpeakers[0]!.email;
       if (!(await signIn.send(speakerEmail))) return;
       setDraft(pendingDraft);
@@ -6599,6 +6689,7 @@ function PublicCfpPage() {
         </aside>
         <section className="public-form-card">
           <form onSubmit={(event) => void advance(event)}>
+            <FormChangedNotice review={draft.formReview} />
             {step === 0 && (
               <>
                 <div className="eyebrow">01 · The idea</div>
@@ -6804,9 +6895,9 @@ function PublicCfpPage() {
                 secondsLeft={signIn.wait}
               />
             )}
-            {(proposalError || fileError || submit.error) && (
+            {problem && (
               <p className="form-error" role="alert">
-                {proposalError ?? fileError ?? submit.error?.message}
+                {problem}
               </p>
             )}
           </form>

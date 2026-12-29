@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { completeSignIn, signIn } from "./support";
+import { completeSignIn, createOpenCfp, signIn } from "./support";
 
 test.setTimeout(60_000);
 
@@ -337,68 +337,4 @@ async function expectSecondSectionBelowFirst(
   expect(upperBox).not.toBeNull();
   expect(lowerBox).not.toBeNull();
   expect(lowerBox!.y).toBeGreaterThan(upperBox!.y + upperBox!.height);
-}
-
-async function createOpenCfp(page: Page, slug: string) {
-  async function mutate(path: string, input: unknown) {
-    const response = await page.request.post(`/api/trpc/${path}`, {
-      data: input,
-    });
-    const body = (await response.json()) as {
-      result?: { data: Record<string, unknown> };
-    };
-    if (!response.ok() || !body.result) {
-      throw new Error(`${path} failed with ${response.status()}`);
-    }
-    return body.result.data;
-  }
-
-  await mutate("events.create", {
-    name: "Browser Proposal Conference",
-    slug,
-    startsOn: "2027-08-10",
-    endsOn: "2027-08-12",
-    timezone: "Europe/Berlin",
-  });
-  await mutate("tracks.create", { slug, name: "Web systems" });
-  const draft = await mutate("cfps.createDraft", {
-    slug,
-    name: "Share your browser story",
-    deadline: "2027-04-30T21:59:00Z",
-    formats: ["Talk", "Workshop"],
-    customFields: [
-      {
-        key: "audience",
-        label: "Audience",
-        type: "single_select",
-        required: true,
-        options: ["Beginner", "Experienced"],
-      },
-      {
-        key: "requirements",
-        label: "Workshop requirements",
-        type: "long_text",
-        required: true,
-        condition: { fieldKey: "audience", equals: "Experienced" },
-      },
-      {
-        key: "outline",
-        label: "Session outline",
-        type: "file",
-        required: true,
-        acceptedTypes: ["application/pdf"],
-        maxSizeMb: 1,
-        condition: { fieldKey: "audience", equals: "Experienced" },
-      },
-    ],
-  });
-  await mutate("cfps.open", {
-    slug,
-    cfpId: draft.id,
-    expectedDeadline: draft.deadline,
-    name: draft.name,
-    deadline: draft.deadline,
-    formats: draft.formats,
-    customFields: draft.customFields,
-  });
 }

@@ -1,4 +1,10 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
+import { z } from "zod";
+
+const trpcResponseSchema = z.object({
+  result: z.object({ data: z.record(z.string(), z.unknown()) }).optional(),
+  error: z.object({ message: z.string().optional() }).optional(),
+});
 
 export async function requestSignInCode(
   page: Page,
@@ -47,4 +53,87 @@ async function submitSignInCode(
     page.getByRole("button", { name: buttonName }).click(),
   ]);
   await page.waitForLoadState("networkidle");
+}
+
+export async function mutate(
+  request: APIRequestContext,
+  path: string,
+  input: unknown,
+): Promise<Record<string, unknown>> {
+  const response = await request.post(`/api/trpc/${path}`, { data: input });
+  const body = trpcResponseSchema.parse(await response.json());
+  if (!response.ok() || !body.result) {
+    throw new Error(
+      `${path} failed with ${response.status()}: ${body.error?.message ?? "unknown error"}`,
+    );
+  }
+  return body.result.data;
+}
+
+export async function createEvent(page: Page, slug: string): Promise<void> {
+  const response = await page.request.post("/api/trpc/events.create", {
+    data: {
+      name: "Browser CFP Input Conference",
+      slug,
+      startsOn: "2028-08-10",
+      endsOn: "2028-08-12",
+      timezone: "Europe/Berlin",
+    },
+  });
+  expect(response.ok()).toBe(true);
+}
+
+export async function createOpenCfp(
+  page: Page,
+  slug: string,
+): Promise<Record<string, unknown>> {
+  await mutate(page.request, "events.create", {
+    name: "Browser Proposal Conference",
+    slug,
+    startsOn: "2027-08-10",
+    endsOn: "2027-08-12",
+    timezone: "Europe/Berlin",
+  });
+  await mutate(page.request, "tracks.create", { slug, name: "Web systems" });
+  const draft = await mutate(page.request, "cfps.createDraft", {
+    slug,
+    name: "Share your browser story",
+    deadline: "2027-04-30T21:59:00Z",
+    formats: ["Talk", "Workshop"],
+    customFields: [
+      {
+        key: "audience",
+        label: "Audience",
+        type: "single_select",
+        required: true,
+        options: ["Beginner", "Experienced"],
+      },
+      {
+        key: "requirements",
+        label: "Workshop requirements",
+        type: "long_text",
+        required: true,
+        condition: { fieldKey: "audience", equals: "Experienced" },
+      },
+      {
+        key: "outline",
+        label: "Session outline",
+        type: "file",
+        required: true,
+        acceptedTypes: ["application/pdf"],
+        maxSizeMb: 1,
+        condition: { fieldKey: "audience", equals: "Experienced" },
+      },
+    ],
+  });
+  const cfp = await mutate(page.request, "cfps.open", {
+    slug,
+    cfpId: draft.id,
+    expectedDeadline: draft.deadline,
+    name: draft.name,
+    deadline: draft.deadline,
+    formats: draft.formats,
+    customFields: draft.customFields,
+  });
+  return cfp;
 }
