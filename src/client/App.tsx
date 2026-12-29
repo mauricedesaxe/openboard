@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent, ReactNode, RefObject } from "react";
 import {
   Link,
   Navigate,
@@ -28,11 +28,12 @@ import {
 
 import {
   cfpDefinitionInputSchema,
-  conditionSourceFields,
+  isImpossibleFileField,
   nextCustomFieldKey,
   removeCustomField,
   visibleCustomFields,
   type CfpDefinitionInput,
+  type CfpFormContract,
   type CustomField,
 } from "../shared/cfps";
 import type { CommunicationPurpose } from "../shared/communications";
@@ -60,11 +61,7 @@ import {
   slugifyEventName,
   type EventInput,
 } from "../shared/events";
-import {
-  acceptsContentType,
-  MAX_STORED_FILE_BYTES,
-  type StoredFile,
-} from "../shared/files";
+import { MAX_STORED_FILE_BYTES, type StoredFileId } from "../shared/files";
 import {
   speakerHeadshotUploadSchema,
   type SpeakerHeadshotUpload,
@@ -73,6 +70,7 @@ import {
 import {
   proposalContentSchema,
   proposalDraftSchema,
+  type FileChoice,
   type ProposalContent,
   type ProposalDraft,
   type Submission,
@@ -81,6 +79,8 @@ import {
 import { currentTimezoneName, isSupportedTimezone } from "../shared/timezones";
 
 import { CfpConflictNotice } from "./CfpConflictNotice";
+import { CfpFormNotices } from "./CfpFormNotices";
+import { CommaSeparatedInput, CustomFieldEditor } from "./CustomFieldEditor";
 import { EventHomeLink } from "./EventHomeLink";
 import { AttentionPanel, ReviewerHome, StatusPanel } from "./EventHomePanels";
 import { EventSettingsForm } from "./EventSettingsForm";
@@ -89,6 +89,10 @@ import { FormChangedNotice } from "./FormChangedNotice";
 import { FullPageStatus } from "./FullPageStatus";
 import { MutationStatus } from "./MutationStatus";
 import { ProblemReportAction } from "./ProblemReportAction";
+import {
+  ProposalFileField,
+  type ProposalFileActions,
+} from "./ProposalFileField";
 import { ReviewAssignmentCard } from "./ReviewAssignmentCard";
 import {
   AssignmentList,
@@ -112,6 +116,8 @@ import {
   cfpBlankBuilderKey,
   initialCfpBuilderKeys,
   nextCfpBuilderKeys,
+  withCorrectedFileTypes,
+  withUsableFileTypes,
   type SavedCfp,
 } from "./cfp-reconciliation";
 import { useCodeRequest, type CodeRequest } from "./code-request";
@@ -124,10 +130,31 @@ import {
   type NavigationEvent,
   type ReviewPath,
 } from "./event-navigation";
+import { fieldErrorProps } from "./field-error";
+import {
+  changeFileChoice,
+  confirmFile,
+  fileToSend,
+  refuseMismatchedFiles,
+  restoreProposalFiles,
+  withoutKey,
+} from "./file-choices";
 import { useIdentity, useIdentityNavigate, useSignOut } from "./identity";
 import type { SessionUser } from "./identity-scope";
 import { useMutationStatuses } from "./mutation-feedback";
 import { pluralize } from "./pluralize";
+import {
+  deleteProposalFiles,
+  loadProposalFiles,
+  proposalFileStore,
+  type LocalProposalFile,
+} from "./proposal-file-store";
+import {
+  fileChoiceProblem,
+  proposalStepProblem,
+  useFocusProblem,
+  type FieldProblem,
+} from "./proposal-form";
 import { answersForm, draftForForm } from "./proposal-form-changes";
 import {
   OutcomeNote,
@@ -143,6 +170,7 @@ import { selectionVersion } from "./review-versions";
 import { forgetPrivateReturn, ownHistoryEntry } from "./sign-in-return";
 import { useTRPC, useTRPCClient } from "./trpc";
 import { useCfpEditConflict } from "./use-cfp-edit-conflict";
+import { useProposalFiles, type FileActivity } from "./use-proposal-files";
 
 const ONBOARDING_REFETCH_INTERVAL_MS = 15_000;
 const FILE_ENCODING_CHUNK_BYTES = 32_768;
@@ -2430,7 +2458,11 @@ function SpeakerTasksPage() {
 }
 
 async function browserFileToBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  return bytesToBase64(await file.arrayBuffer());
+}
+
+function bytesToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
   let binary = "";
   for (
     let offset = 0;
@@ -2442,112 +2474,6 @@ async function browserFileToBase64(file: File): Promise<string> {
     );
   }
   return btoa(binary);
-}
-
-type LocalProposalFile = { file: File; uploadId: string };
-
-const PROPOSAL_FILE_DATABASE = "openboard-proposal-files";
-const PROPOSAL_FILE_STORE = "files";
-
-async function saveLocalProposalFile(
-  draftId: string,
-  fieldKey: string,
-  value: LocalProposalFile,
-) {
-  const database = await openProposalFileDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(PROPOSAL_FILE_STORE, "readwrite");
-    transaction
-      .objectStore(PROPOSAL_FILE_STORE)
-      .put(value, `${draftId}:${fieldKey}`);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () =>
-      reject(
-        transaction.error ?? new Error("The local file could not be saved."),
-      );
-  });
-  database.close();
-}
-
-async function loadLocalProposalFiles(draftId: string) {
-  const database = await openProposalFileDatabase();
-  const entries = await new Promise<Array<[string, LocalProposalFile]>>(
-    (resolve, reject) => {
-      const request = database
-        .transaction(PROPOSAL_FILE_STORE)
-        .objectStore(PROPOSAL_FILE_STORE)
-        .openCursor();
-      const files: Array<[string, LocalProposalFile]> = [];
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          resolve(files);
-          return;
-        }
-        if (typeof cursor.key !== "string") {
-          cursor.continue();
-          return;
-        }
-        const key = cursor.key;
-        if (key.startsWith(`${draftId}:`)) {
-          files.push([
-            key.slice(draftId.length + 1),
-            cursor.value as LocalProposalFile,
-          ]);
-        }
-        cursor.continue();
-      };
-      request.onerror = () =>
-        reject(
-          request.error ?? new Error("The local files could not be read."),
-        );
-    },
-  );
-  database.close();
-  return Object.fromEntries(entries);
-}
-
-async function deleteLocalProposalFiles(draftId: string) {
-  const database = await openProposalFileDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(PROPOSAL_FILE_STORE, "readwrite");
-    const request = transaction.objectStore(PROPOSAL_FILE_STORE).openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      if (
-        typeof cursor.key === "string" &&
-        cursor.key.startsWith(`${draftId}:`)
-      ) {
-        cursor.delete();
-      }
-      cursor.continue();
-    };
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () =>
-      reject(
-        transaction.error ?? new Error("The local files could not be cleared."),
-      );
-  });
-  database.close();
-}
-
-function openProposalFileDatabase() {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(PROPOSAL_FILE_DATABASE, 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(PROPOSAL_FILE_STORE);
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () =>
-      reject(
-        request.error ?? new Error("The local file database could not open."),
-      );
-  });
-}
-
-function formatAcceptedTypes(acceptedTypes: string[]) {
-  return acceptedTypes.join(", ");
 }
 
 type ReviewPageMode = "overview" | "assignments" | "decisions" | "my-reviews";
@@ -4820,16 +4746,17 @@ function CfpBuilder({
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const [definition, setDefinition] = useState<CfpDefinitionInput>(() =>
+  const [edited, setDefinition] = useState<CfpDefinitionInput>(() =>
     cfp
       ? {
           name: cfp.name,
           deadline: cfp.deadline,
           formats: cfp.formats,
-          customFields: cfp.customFields,
+          customFields: withUsableFileTypes(cfp).customFields,
         }
       : emptyCfpDefinition(startsOn, endsOn, timezone),
   );
+  const definition = withCorrectedFileTypes(edited, cfp);
   const [deadlineLocalDateTime, setDeadlineLocalDateTime] = useState(() =>
     isoToEventLocalDateTime({
       instant: cfp?.deadline ?? definition.deadline,
@@ -4843,7 +4770,9 @@ function CfpBuilder({
 
   const edits = useCfpEditConflict({
     cfp,
-    definition,
+    // Without the filled-in types, the notice can still name them as the other
+    // organizer's change.
+    definition: edited,
     replaceDefinition: (next) => {
       setDefinition(next);
       if (next.deadline !== definition.deadline) {
@@ -4921,6 +4850,7 @@ function CfpBuilder({
     localDateTime: deadlineLocalDateTime,
     storedDeadline,
   });
+  const impossibleQuestions = cfp?.customFields.filter(isImpossibleFileField);
   const displayStatus = cfp?.publicationStatus ?? "draft";
   const formLabel =
     displayStatus === "draft"
@@ -5066,12 +4996,10 @@ function CfpBuilder({
         )}
       </div>
       <form onInput={() => setValidationError(undefined)} onSubmit={save}>
-        {cfp?.structureLocked && (
-          <p className="locked-form-note">
-            A proposal has been submitted. Formats, tracks, and custom fields
-            are locked. You can still update the CFP name and deadline.
-          </p>
-        )}
+        <CfpFormNotices
+          impossibleQuestions={impossibleQuestions}
+          structureLocked={cfp?.structureLocked}
+        />
         <fieldset className="builder-fields">
           <div className="field-pair">
             <Field label="CFP name" name={`cfp-name-${formId}`}>
@@ -5205,6 +5133,9 @@ function CfpBuilder({
               idPrefix={formId}
               index={index}
               key={`${edits.replacedCount}-${index}`}
+              storedField={cfp?.customFields.find(
+                ({ key }) => key === field.key,
+              )}
               validationMessage={
                 validationError?.path[0] === "customFields" &&
                 validationError.path[1] === index
@@ -5246,15 +5177,11 @@ function CfpBuilder({
             disabled={create.isPending || update.isPending}
             type="submit"
           >
-            {create.isPending
-              ? "Creating…"
-              : update.isPending
-                ? "Saving…"
-                : cfp?.structureLocked
-                  ? "Save name and deadline"
-                  : cfp
-                    ? "Save form"
-                    : "Create draft"}
+            {create.isPending && "Creating…"}
+            {update.isPending && "Saving…"}
+            {!create.isPending &&
+              !update.isPending &&
+              saveCfpLabel(cfp, impossibleQuestions)}
           </button>
           {cfp?.status === "draft" && (
             <button
@@ -5279,204 +5206,15 @@ function CfpBuilder({
   );
 }
 
-function CommaSeparatedInput({
-  disabled,
-  id,
-  initialValues,
-  onValuesChange,
-}: {
-  disabled?: boolean | undefined;
-  id: string;
-  initialValues: string[];
-  onValuesChange: (values: string[]) => void;
-}) {
-  const [text, setText] = useState(() => initialValues.join(", "));
-
-  return (
-    <input
-      disabled={disabled}
-      id={id}
-      value={text}
-      onChange={(event) => {
-        const nextText = event.target.value;
-        setText(nextText);
-        onValuesChange(
-          nextText
-            .split(",")
-            .map((value) => value.trim())
-            .filter(Boolean),
-        );
-      }}
-    />
-  );
-}
-
-function CustomFieldEditor({
-  disabled,
-  field,
-  idPrefix,
-  index,
-  allFields,
-  validationMessage,
-  onChange,
-  onRemove,
-}: {
-  disabled: boolean;
-  field: CustomField;
-  idPrefix: string;
-  index: number;
-  allFields: CustomField[];
-  validationMessage?: string | undefined;
-  onChange: (field: CustomField) => void;
-  onRemove: () => void;
-}) {
-  const sources = conditionSourceFields(allFields, index);
-  const condition = field.condition;
-  const source = sources.find(
-    (candidate) => candidate.key === condition?.fieldKey,
-  );
-  const fieldId = (name: string) => `${idPrefix}-${name}-${index}`;
-  return (
-    <fieldset className="custom-field-card" disabled={disabled}>
-      <legend>{field.type.replace("_", " ")}</legend>
-      {validationMessage && (
-        <p className="form-error" role="alert">
-          {validationMessage}
-        </p>
-      )}
-      <Field label="Label" name={fieldId("field-label")}>
-        <input
-          id={fieldId("field-label")}
-          value={field.label}
-          onChange={(event) =>
-            onChange({ ...field, label: event.target.value })
-          }
-        />
-      </Field>
-      {field.type === "single_select" && (
-        <Field
-          hint="Separate options with commas"
-          label="Options"
-          name={fieldId("field-options")}
-        >
-          <CommaSeparatedInput
-            id={fieldId("field-options")}
-            initialValues={field.options}
-            key={field.key}
-            onValuesChange={(options) =>
-              onChange({
-                ...field,
-                options,
-              })
-            }
-          />
-        </Field>
-      )}
-      {field.type === "file" && (
-        <div className="field-pair">
-          <Field
-            hint="Separate types with commas, for example application/pdf or image/*"
-            label="Accepted MIME types"
-            name={fieldId("field-types")}
-          >
-            <input
-              id={fieldId("field-types")}
-              value={field.acceptedTypes.join(", ")}
-              onChange={(event) =>
-                onChange({
-                  ...field,
-                  acceptedTypes: event.target.value
-                    .split(",")
-                    .map((value) => value.trim())
-                    .filter(Boolean),
-                })
-              }
-            />
-          </Field>
-          <Field label="Maximum MB" name={fieldId("field-size")}>
-            <input
-              id={fieldId("field-size")}
-              min="1"
-              max="10"
-              type="number"
-              value={field.maxSizeMb}
-              onChange={(event) =>
-                onChange({ ...field, maxSizeMb: Number(event.target.value) })
-              }
-            />
-          </Field>
-        </div>
-      )}
-      <div className="field-rules">
-        <label>
-          <input
-            checked={field.required}
-            onChange={(event) =>
-              onChange({ ...field, required: event.target.checked })
-            }
-            type="checkbox"
-          />{" "}
-          Required
-        </label>
-        <label>
-          Show when
-          <select
-            value={field.condition?.fieldKey ?? ""}
-            onChange={(event) => {
-              const nextSource = sources.find(
-                (candidate) => candidate.key === event.target.value,
-              );
-              onChange({
-                ...field,
-                condition:
-                  nextSource?.type === "single_select"
-                    ? {
-                        fieldKey: nextSource.key,
-                        equals: nextSource.options[0] ?? "",
-                      }
-                    : undefined,
-              });
-            }}
-          >
-            <option value="">Always visible</option>
-            {sources.map((candidate) => (
-              <option key={candidate.key} value={candidate.key}>
-                {candidate.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {sources.length === 0 && (
-          <span className="field-rule-hint">
-            Add a single-select field above this one to make it conditional.
-          </span>
-        )}
-        {source?.type === "single_select" && condition && (
-          <select
-            aria-label="Condition value"
-            value={condition.equals}
-            onChange={(event) =>
-              onChange({
-                ...field,
-                condition: { ...condition, equals: event.target.value },
-              })
-            }
-          >
-            {source.options.map((option) => (
-              <option key={option}>{option}</option>
-            ))}
-          </select>
-        )}
-        <button
-          className="text-button danger-button"
-          onClick={onRemove}
-          type="button"
-        >
-          Remove field
-        </button>
-      </div>
-    </fieldset>
-  );
+function saveCfpLabel(
+  cfp: { structureLocked: boolean } | null,
+  impossibleQuestions: CustomField[] = [],
+): string {
+  if (!cfp) return "Create draft";
+  if (!cfp.structureLocked) return "Save form";
+  return impossibleQuestions.length > 0
+    ? "Save corrections"
+    : "Save name and deadline";
 }
 
 const ABSTRACT_HINT =
@@ -5498,15 +5236,47 @@ function SubmissionPage() {
     content: ProposalEditContent;
     revision: number;
   }>();
-  const [selectedFiles, setSelectedFiles] = useState<
-    Record<string, LocalProposalFile>
-  >({});
+  // Holds only what this visit changed; null records a removal.
+  const [fileEdits, setFileEdits] = useState<Record<string, FileChoice | null>>(
+    {},
+  );
   const [fileError, setFileError] = useState<string>();
+  const [problem, setProblem] = useState<FieldProblem>();
+  useFocusProblem(problem);
+  const proposalFiles = useProposalFiles({
+    changeChoice: (fieldKey, change) => {
+      setProblem(undefined);
+      setFileError(undefined);
+      setFileEdits((current) => ({
+        ...current,
+        [fieldKey]: change(fileChoice(fieldKey, current)) ?? null,
+      }));
+    },
+  });
   const uploadFile = useMutation(trpc.submissions.uploadFile.mutationOptions());
+
+  function fileChoice(
+    fieldKey: string,
+    edits: Record<string, FileChoice | null>,
+  ): FileChoice | undefined {
+    const edited = edits[fieldKey];
+    if (edited !== undefined) return edited ?? undefined;
+    const saved = submission.data?.fileAnswers[fieldKey];
+    return (
+      saved && confirmFile({ uploadId: saved.id, fileName: saved.fileName })
+    );
+  }
+
+  function savedFileUrl(fieldKey: string): string | undefined {
+    if (fileEdits[fieldKey]) return undefined;
+    return submission.data?.fileAnswers[fieldKey]?.url;
+  }
+
   const update = useMutation(
     trpc.submissions.updateOwn.mutationOptions({
       onSuccess: async (saved) => {
-        setSelectedFiles({});
+        proposalFiles.reset();
+        setFileEdits({});
         setEditState({
           submissionId: saved.id,
           content: submissionContent(saved),
@@ -5536,6 +5306,7 @@ function SubmissionPage() {
       },
     }),
   );
+  const saving = update.isPending || uploadFile.isPending;
   const withdraw = useMutation(
     trpc.submissions.withdrawOwn.mutationOptions({
       onSuccess: async (withdrawn) => {
@@ -5579,7 +5350,6 @@ function SubmissionPage() {
     );
 
   const loadedSubmission = submission.data;
-  const active = loadedSubmission.status === "active";
   const initialContent = submissionContent(loadedSubmission);
   const currentContent =
     editState?.submissionId === submission.data.id
@@ -5607,27 +5377,44 @@ function SubmissionPage() {
   async function save(event: FormEvent) {
     event.preventDefault();
     setFileError(undefined);
-    const nextFileAnswers = { ...currentContent.fileAnswers };
+    setProblem(undefined);
+    const fileAnswers: Record<string, StoredFileId> = {};
     try {
       for (const field of visibleCustomFields(
         loadedSubmission.form.customFields,
         currentContent.customAnswers,
       )) {
         if (field.type !== "file") continue;
-        const selected = selectedFiles[field.key];
-        if (!selected) continue;
-        const saved = await uploadFile.mutateAsync({
-          slug: loadedSubmission.event.slug,
-          cfpId: loadedSubmission.cfp.id,
-          clientDraftId: loadedSubmission.id,
-          uploadId: selected.uploadId,
-          fieldKey: field.key,
-          customAnswers: currentContent.customAnswers,
-          fileName: selected.file.name,
-          contentType: selected.file.type || "application/octet-stream",
-          contentBase64: await browserFileToBase64(selected.file),
-        });
-        nextFileAnswers[field.key] = saved.id;
+        const choice = fileChoice(field.key, fileEdits);
+        const message = fileChoiceProblem(field, choice);
+        if (message) {
+          setProblem({ controlId: field.key, message });
+          return;
+        }
+        if (choice?.status !== "confirmed") continue;
+        const saved = loadedSubmission.fileAnswers[field.key];
+        const local = proposalFiles.files[field.key];
+        if (saved?.id === choice.uploadId) {
+          fileAnswers[field.key] = saved.id;
+        } else if (local?.uploadId === choice.uploadId) {
+          const uploaded = await uploadFile.mutateAsync({
+            slug: loadedSubmission.event.slug,
+            cfpId: loadedSubmission.cfp.id,
+            clientDraftId: loadedSubmission.id,
+            fieldKey: field.key,
+            customAnswers: currentContent.customAnswers,
+            ...fileUpload(local),
+          });
+          fileAnswers[field.key] = uploaded.id;
+        } else {
+          // Another session replaced the file this page was keeping.
+          setFileEdits((edits) => withoutKey(edits, field.key));
+          setProblem({
+            controlId: field.key,
+            message: `${field.label}: This file changed since you opened the proposal. Check it, then save again.`,
+          });
+          return;
+        }
       }
     } catch (error) {
       setFileError(
@@ -5644,7 +5431,7 @@ function SubmissionPage() {
           ? editState.revision
           : loadedSubmission.revision,
       ...currentContent,
-      fileAnswers: nextFileAnswers,
+      fileAnswers,
     });
   }
 
@@ -5653,28 +5440,7 @@ function SubmissionPage() {
       <Link className="arrow-link" to="/">
         ← My events
       </Link>
-      <section className="submission-heading">
-        <div>
-          <div className="eyebrow">Proposal received</div>
-          <h1>{submission.data.title}</h1>
-          <p>
-            {submission.data.event.name} · {submission.data.cfp.name}
-          </p>
-        </div>
-        <div className="submission-state-group">
-          <span
-            className={`submission-state ${active ? "active" : "withdrawn"}`}
-          >
-            {submission.data.status}
-          </span>
-          <span className="submission-state">
-            Decision: {submission.data.decision.status.replace("_", " ")}
-          </span>
-          <span className="submission-state">
-            Confirmation: {submission.data.confirmation.status}
-          </span>
-        </div>
-      </section>
+      <SubmissionHeading submission={submission.data} />
       {searchParams.get("invitationDelivery") === "failed" && (
         <p className="invite-notice invite-notice-warning" role="status">
           The proposal was saved, but at least one invitation email could not be
@@ -5687,7 +5453,7 @@ function SubmissionPage() {
             <div className="eyebrow">Your proposal</div>
             <fieldset
               className="submission-fields"
-              disabled={!editable || update.isPending}
+              disabled={!editable || saving}
             >
               <div className="field-pair">
                 <Field label="Title" name="submission-title">
@@ -5764,15 +5530,17 @@ function SubmissionPage() {
                 currentContent.customAnswers,
               ).map((field) => (
                 <PublicCustomField
-                  disabled={!editable || update.isPending}
+                  disabled={!editable || saving}
                   field={field}
                   key={field.key}
                   value={currentContent.customAnswers[field.key] ?? ""}
-                  file={
-                    selectedFiles[field.key]?.file
-                      ? { fileName: selectedFiles[field.key]!.file.name }
-                      : loadedSubmission.fileAnswers[field.key]
-                  }
+                  error={problemMessage(problem, field.key)}
+                  file={{
+                    actions: proposalFiles,
+                    activity: proposalFiles.activity[field.key],
+                    choice: fileChoice(field.key, fileEdits),
+                    url: savedFileUrl(field.key),
+                  }}
                   onChange={(value) =>
                     changeContent((current) => ({
                       ...current,
@@ -5781,26 +5549,6 @@ function SubmissionPage() {
                         [field.key]: value,
                       },
                     }))
-                  }
-                  onFileChange={(file) => {
-                    if (field.type !== "file" || !file) return;
-                    if (
-                      file.size > field.maxSizeMb * 1_000_000 ||
-                      !acceptsContentType(field.acceptedTypes, file.type)
-                    ) {
-                      setFileError(
-                        `Choose ${formatAcceptedTypes(field.acceptedTypes)} up to ${field.maxSizeMb} MB.`,
-                      );
-                      return;
-                    }
-                    setFileError(undefined);
-                    setSelectedFiles((current) => ({
-                      ...current,
-                      [field.key]: { file, uploadId: crypto.randomUUID() },
-                    }));
-                  }}
-                  onFileInvalid={() =>
-                    setFileError(`Choose a file for ${field.label}.`)
                   }
                 />
               ))}
@@ -5814,15 +5562,10 @@ function SubmissionPage() {
             )}
             {(editable || submission.data.permissions.canWithdraw) && (
               <div className="submission-actions">
-                <button
-                  className="primary-button"
-                  disabled={
-                    !editable || update.isPending || uploadFile.isPending
-                  }
-                  type="submit"
-                >
-                  {update.isPending ? "Saving…" : "Save proposal"}
-                </button>
+                <SaveProposalButton
+                  disabled={!editable || proposalFiles.checking}
+                  saving={saving}
+                />
                 {submission.data.permissions.canWithdraw && (
                   <button
                     className="text-button danger-button"
@@ -5847,6 +5590,51 @@ function SubmissionPage() {
         submissionInput={submissionInput}
       />
     </div>
+  );
+}
+
+function SubmissionHeading({ submission }: { submission: Submission }) {
+  return (
+    <section className="submission-heading">
+      <div>
+        <div className="eyebrow">Proposal received</div>
+        <h1>{submission.title}</h1>
+        <p>
+          {submission.event.name} · {submission.cfp.name}
+        </p>
+      </div>
+      <div className="submission-state-group">
+        <span
+          className={`submission-state ${submission.status === "active" ? "active" : "withdrawn"}`}
+        >
+          {submission.status}
+        </span>
+        <span className="submission-state">
+          Decision: {submission.decision.status.replace("_", " ")}
+        </span>
+        <span className="submission-state">
+          Confirmation: {submission.confirmation.status}
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function SaveProposalButton({
+  disabled,
+  saving,
+}: {
+  disabled: boolean;
+  saving: boolean;
+}) {
+  return (
+    <button
+      className="primary-button"
+      disabled={disabled || saving}
+      type="submit"
+    >
+      {saving ? "Saving…" : "Save proposal"}
+    </button>
   );
 }
 
@@ -6163,9 +5951,11 @@ function SubmissionSpeakerManager({
 }
 
 function SubmitProposalButton({
+  blocked,
   signIn,
   submitting,
 }: {
+  blocked: boolean;
   signIn: CodeRequest;
   submitting: boolean;
 }) {
@@ -6178,7 +5968,7 @@ function SubmitProposalButton({
   return (
     <button
       className="primary-button"
-      disabled={submitting || readingSession || waitingToSignIn}
+      disabled={blocked || readingSession || waitingToSignIn}
       type="submit"
     >
       {label}
@@ -6198,19 +5988,35 @@ function PublicCfpPage() {
       { refetchOnWindowFocus: false, retry: false, staleTime: Infinity },
     ),
   );
-  const [draft, setDraft] = useState<ProposalDraft>(() =>
+  const [savedDraft, setDraft] = useState<ProposalDraft>(() =>
     loadProposalDraft(slug),
   );
-  const tiedDraft = draftForForm(draft, cfp.data);
-  if (tiedDraft !== draft) setDraft(tiedDraft);
+  const tiedDraft = draftForForm(savedDraft, cfp.data);
+  if (tiedDraft !== savedDraft) setDraft(tiedDraft);
   const [proposalError, setProposalError] = useState<string>();
-  const signInReturn = `/events/${slug}/cfp`;
-  const signIn = useCodeRequest(signInReturn);
-  const [selectedFiles, setSelectedFiles] = useState<
-    Record<string, LocalProposalFile>
-  >({});
+  const returnTo = `/events/${slug}/cfp`;
+  const signInPath = `/sign-in?returnTo=${encodeURIComponent(returnTo)}`;
+  const signIn = useCodeRequest(returnTo);
+  const [checkingFiles, setCheckingFiles] = useState(false);
   const [restoredFileDraftId, setRestoredFileDraftId] = useState<string>();
   const [fileError, setFileError] = useState<string>();
+  const [problem, setProblem] = useState<FieldProblem>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const proposalFiles = useProposalFiles({
+    changeChoice: (fieldKey, change) => {
+      setProblem(undefined);
+      setFileError(undefined);
+      setDraft((current) => changeFileChoice(current, fieldKey, change));
+    },
+    store: proposalFileStore(savedDraft.clientDraftId),
+  });
+  const draft = cfp.data
+    ? refuseMismatchedFiles(
+        cfp.data.customFields,
+        savedDraft,
+        proposalFiles.files,
+      )
+    : savedDraft;
   const pendingSubmissionStarted = useRef(false);
   const trpcClient = useTRPCClient();
   const draftKey = proposalDraftKey(slug);
@@ -6219,7 +6025,9 @@ function PublicCfpPage() {
       onSuccess: async (submission) => {
         trackBrowserEvent("proposal_submitted");
         if (draftKey) window.localStorage.removeItem(draftKey);
-        await deleteLocalProposalFiles(draft.clientDraftId);
+        // The proposal is already recorded, so a failed cleanup must not keep
+        // the applicant from their receipt.
+        await deleteProposalFiles(draft.clientDraftId).catch(() => undefined);
         await queryClient.invalidateQueries(
           trpc.submissions.list.queryFilter(),
         );
@@ -6240,31 +6048,48 @@ function PublicCfpPage() {
     }),
   );
   const uploadFile = useMutation(trpc.submissions.uploadFile.mutationOptions());
+  const sending =
+    submit.isPending || uploadFile.isPending || checkingFiles || signIn.sending;
   const { coreAnswers, customAnswers, step } = draft;
 
   useEffect(() => {
-    window.localStorage.setItem(draftKey, JSON.stringify(draft));
-  }, [draft, draftKey]);
+    saveProposalDraft(draftKey, savedDraft);
+  }, [draftKey, savedDraft]);
+
+  const restoreFiles = useEffectEvent(
+    (stored: Record<string, LocalProposalFile>) => {
+      const restored = restoreProposalFiles(savedDraft, stored);
+      setDraft(restored.draft);
+      proposalFiles.restore(restored.files);
+      for (const fieldKey of restored.stray)
+        void proposalFiles.remove(fieldKey);
+      setRestoredFileDraftId(draft.clientDraftId);
+    },
+  );
 
   useEffect(() => {
     let current = true;
-    void loadLocalProposalFiles(draft.clientDraftId)
-      .then((files) => {
-        if (!current) return;
-        setSelectedFiles(files);
-        setRestoredFileDraftId(draft.clientDraftId);
-      })
-      .catch(() => {
-        if (!current) return;
-        setFileError("Saved files could not be restored. Choose them again.");
-        setDraft((saved) => ({ ...saved, submitAfterSignIn: false }));
-        setSelectedFiles({});
-        setRestoredFileDraftId(draft.clientDraftId);
+    void loadProposalFiles(draft.clientDraftId)
+      .catch(() => ({}))
+      .then((stored) => {
+        if (current) restoreFiles(stored);
       });
     return () => {
       current = false;
     };
   }, [draft.clientDraftId]);
+
+  const filesRestored = restoredFileDraftId === draft.clientDraftId;
+
+  // Declared before the problem focus below, so a problem on the step just
+  // opened wins over that step's heading.
+  const shownStep = useRef(step);
+  useEffect(() => {
+    if (shownStep.current === step) return;
+    shownStep.current = step;
+    heading.current?.focus();
+  }, [step]);
+  useFocusProblem(problem);
 
   async function loadChangedForm(): Promise<boolean> {
     const latest = await trpcClient.cfps.publicByEventSlug
@@ -6278,43 +6103,6 @@ function PublicCfpPage() {
     return !answersForm(draft, latest);
   }
 
-  function proposalInput() {
-    if (!cfp.data) {
-      return {
-        ok: false as const,
-        message: "The proposal form is unavailable.",
-      };
-    }
-    const parsed = proposalContentSchema.safeParse({
-      title: coreAnswers.title,
-      abstract: coreAnswers.abstract,
-      format: coreAnswers.format,
-      trackId: coreAnswers.track,
-      proposedSpeakers: [
-        { name: coreAnswers.speakerName, email: coreAnswers.speakerEmail },
-      ],
-      customAnswers,
-      fileAnswers: draft.fileAnswers,
-    });
-    if (!parsed.success) {
-      return {
-        ok: false as const,
-        message:
-          parsed.error.issues[0]?.message ??
-          "Check the proposal before submitting.",
-      };
-    }
-    return {
-      ok: true as const,
-      value: {
-        slug,
-        cfpId: cfp.data.cfpId,
-        clientDraftId: draft.clientDraftId,
-        ...parsed.data,
-      },
-    };
-  }
-
   const finishPendingSubmission = useEffectEvent(() => {
     void submitWithFiles();
   });
@@ -6324,7 +6112,7 @@ function PublicCfpPage() {
       draft.submitAfterSignIn &&
       user &&
       cfp.data &&
-      restoredFileDraftId === draft.clientDraftId &&
+      filesRestored &&
       !submit.isPending &&
       !pendingSubmissionStarted.current
     ) {
@@ -6334,8 +6122,7 @@ function PublicCfpPage() {
   }, [
     cfp.data,
     draft.submitAfterSignIn,
-    draft.clientDraftId,
-    restoredFileDraftId,
+    filesRestored,
     user,
     submit.isPending,
   ]);
@@ -6356,6 +6143,7 @@ function PublicCfpPage() {
       ...current,
       coreAnswers: update(current.coreAnswers),
     }));
+    setProblem(undefined);
   }
 
   function setCustomAnswers(
@@ -6367,67 +6155,73 @@ function PublicCfpPage() {
       ...current,
       customAnswers: update(current.customAnswers),
     }));
+    setProblem(undefined);
   }
 
-  async function selectProposalFile(
-    field: Extract<CustomField, { type: "file" }>,
-    file?: File,
-  ) {
-    setFileError(undefined);
-    if (!file) return;
-    if (
-      file.size > field.maxSizeMb * 1_000_000 ||
-      !acceptsContentType(field.acceptedTypes, file.type)
-    ) {
-      setFileError(
-        `Choose ${formatAcceptedTypes(field.acceptedTypes)} up to ${field.maxSizeMb} MB.`,
-      );
-      return;
+  function openFirstProblem(form: CfpFormContract): boolean {
+    for (const index of publicCfpSteps.keys()) {
+      const found = proposalStepProblem(index, form, draft);
+      if (!found) continue;
+      setStep(index);
+      setProblem(found);
+      return true;
     }
-    const selected = { file, uploadId: crypto.randomUUID() };
-    setSelectedFiles((current) => ({ ...current, [field.key]: selected }));
-    setDraft((current) => {
-      const fileAnswers = { ...current.fileAnswers };
-      delete fileAnswers[field.key];
-      return { ...current, fileAnswers };
-    });
-    await saveLocalProposalFile(draft.clientDraftId, field.key, selected);
+    return false;
+  }
+
+  async function unsavedFileFields(
+    form: CfpFormContract,
+  ): Promise<CustomField[]> {
+    const stored = await loadProposalFiles(draft.clientDraftId).catch(
+      (): Record<string, LocalProposalFile> => ({}),
+    );
+    return visibleCustomFields(form.customFields, customAnswers).filter(
+      ({ key }) => {
+        const choice = draft.fileChoices?.[key];
+        return (
+          choice?.status === "confirmed" &&
+          !draft.fileAnswers[key] &&
+          stored[key]?.uploadId !== choice.uploadId
+        );
+      },
+    );
   }
 
   async function submitWithFiles() {
     if (!cfp.data || !user) return;
-    setFileError(undefined);
-    const visible = visibleCustomFields(cfp.data.customFields, customAnswers);
-    const nextFileAnswers = { ...draft.fileAnswers };
+    if (openFirstProblem(cfp.data)) {
+      setDraft((current) => ({ ...current, submitAfterSignIn: false }));
+      return;
+    }
+    setDraft((current) => ({ ...current, formReview: undefined }));
+    const fileAnswers: Record<string, StoredFileId> = {};
     try {
-      for (const field of visible) {
-        if (field.type !== "file") continue;
-        const selected = selectedFiles[field.key];
-        if (!selected) continue;
+      for (const field of visibleCustomFields(
+        cfp.data.customFields,
+        customAnswers,
+      )) {
+        const choice = draft.fileChoices?.[field.key];
+        if (field.type !== "file" || !choice) continue;
+        const send = fileToSend(draft, proposalFiles.files, field.key);
+        if (!send)
+          throw new Error(
+            `${field.label}: The attached file is no longer available. Choose it again.`,
+          );
+        if (send.from === "server") {
+          fileAnswers[field.key] = send.fileId;
+          continue;
+        }
         const saved = await uploadFile.mutateAsync({
           slug,
           cfpId: cfp.data.cfpId,
           clientDraftId: draft.clientDraftId,
-          uploadId: selected.uploadId,
           fieldKey: field.key,
           customAnswers,
-          fileName: selected.file.name,
-          contentType: selected.file.type || "application/octet-stream",
-          contentBase64: await browserFileToBase64(selected.file),
+          ...fileUpload(send.file),
         });
-        nextFileAnswers[field.key] = saved.id;
+        fileAnswers[field.key] = saved.id;
       }
-      const parsed = proposalContentSchema.safeParse({
-        title: coreAnswers.title,
-        abstract: coreAnswers.abstract,
-        format: coreAnswers.format,
-        trackId: coreAnswers.track,
-        proposedSpeakers: [
-          { name: coreAnswers.speakerName, email: coreAnswers.speakerEmail },
-        ],
-        customAnswers,
-        fileAnswers: nextFileAnswers,
-      });
+      const parsed = proposalContent(draft, fileAnswers);
       if (!parsed.success) {
         setProposalError(
           parsed.error.issues[0]?.message ??
@@ -6435,7 +6229,7 @@ function PublicCfpPage() {
         );
         return;
       }
-      setDraft((current) => ({ ...current, fileAnswers: nextFileAnswers }));
+      setDraft((current) => ({ ...current, fileAnswers }));
       submit.mutate({
         slug,
         cfpId: cfp.data.cfpId,
@@ -6444,6 +6238,7 @@ function PublicCfpPage() {
         ...parsed.data,
       });
     } catch (error) {
+      setDraft((current) => ({ ...current, submitAfterSignIn: false }));
       if (await loadChangedForm()) return;
       setFileError(
         error instanceof Error
@@ -6453,42 +6248,51 @@ function PublicCfpPage() {
     }
   }
 
-  const problem =
-    proposalError ??
-    fileError ??
-    (draft.formReview ? undefined : submit.error?.message);
-
   async function advance(event: FormEvent) {
     event.preventDefault();
-    if (step < publicCfpSteps.length - 1) {
-      setStep((current) => current + 1);
-      return;
-    }
-
-    const parsed = proposalInput();
-    if (!parsed.ok) {
-      setProposalError(parsed.message);
-      return;
-    }
+    if (!cfp.data) return;
     setProposalError(undefined);
-    setDraft((current) => ({ ...current, formReview: undefined }));
+    setFileError(undefined);
+    setProblem(undefined);
+    if (step < publicCfpSteps.length - 1) {
+      const found = proposalStepProblem(step, cfp.data, draft);
+      setProblem(found);
+      if (!found) setStep((current) => current + 1);
+      return;
+    }
     submit.reset();
-
-    if (!user) {
-      const pendingDraft = {
-        ...draft,
-        formReview: undefined,
-        submitAfterSignIn: true,
-      };
-      const speakerEmail = parsed.value.proposedSpeakers[0]!.email;
-      if (!(await signIn.send(speakerEmail))) return;
-      setDraft(pendingDraft);
-      window.localStorage.setItem(draftKey, JSON.stringify(pendingDraft));
-      navigate(`/sign-in?returnTo=${encodeURIComponent(signInReturn)}`);
+    if (user) {
+      await submitWithFiles();
       return;
     }
 
-    await submitWithFiles();
+    if (openFirstProblem(cfp.data)) return;
+    // Set before the first await, so nothing can be changed behind the checks.
+    setCheckingFiles(true);
+    const unsaved = await unsavedFileFields(cfp.data);
+    setCheckingFiles(false);
+    if (unsaved[0]) {
+      for (const { key } of unsaved) proposalFiles.flagUnsaved(key);
+      setProblem({
+        controlId: unsaved[0].key,
+        message: `${unsaved[0].label}: This file is not saved yet.`,
+      });
+      return;
+    }
+    const reviewedDraft = { ...draft, formReview: undefined };
+    if (!saveProposalDraft(draftKey, reviewedDraft)) {
+      setProposalError(
+        "This browser could not save your proposal, so signing in would lose it. Free some browser storage or use another browser, then try again.",
+      );
+      return;
+    }
+    setDraft(reviewedDraft);
+    if (!(await signIn.send(coreAnswers.speakerEmail.trim().toLowerCase())))
+      return;
+    const pendingDraft = { ...reviewedDraft, submitAfterSignIn: true };
+    setDraft(pendingDraft);
+    saveProposalDraft(draftKey, pendingDraft);
+    navigate(signInPath);
   }
 
   if (cfp.isPending)
@@ -6509,25 +6313,7 @@ function PublicCfpPage() {
 
   return (
     <main className="public-cfp">
-      <header className="public-cfp-header">
-        <Link className="wordmark" to="/">
-          <span className="wordmark-mark">OB</span>
-          <span>{cfp.data.event.name}</span>
-        </Link>
-        <div className="deadline">
-          <span>Deadline</span>
-          <strong>
-            {formatDeadline(cfp.data.deadline, cfp.data.event.timezone)}
-          </strong>
-          <small>
-            Event{" "}
-            {formatEventDateRange(
-              cfp.data.event.startsOn,
-              cfp.data.event.endsOn,
-            )}
-          </small>
-        </div>
-      </header>
+      <PublicCfpHeader cfp={cfp.data} />
       <div className="public-form-shell">
         <aside className="public-form-intro">
           <div className="eyebrow">Call for proposals</div>
@@ -6547,14 +6333,21 @@ function PublicCfpPage() {
             {step === 0 && (
               <>
                 <div className="eyebrow">01 · The idea</div>
-                <h2>What do you want to share?</h2>
+                <h2 ref={heading} tabIndex={-1}>
+                  What do you want to share?
+                </h2>
                 <Field
                   label="Title"
                   name="public-title"
+                  error={problemMessage(problem, "public-title")}
                   required={cfp.data.coreFields.title.required}
                 >
                   <input
                     id="public-title"
+                    {...fieldErrorProps(
+                      "public-title",
+                      problemMessage(problem, "public-title"),
+                    )}
                     required={cfp.data.coreFields.title.required}
                     value={coreAnswers.title}
                     onChange={(event) =>
@@ -6569,10 +6362,15 @@ function PublicCfpPage() {
                   hint={ABSTRACT_HINT}
                   label="Abstract"
                   name="public-abstract"
+                  error={problemMessage(problem, "public-abstract")}
                   required={cfp.data.coreFields.abstract.required}
                 >
                   <textarea
                     id="public-abstract"
+                    {...fieldErrorProps(
+                      "public-abstract",
+                      problemMessage(problem, "public-abstract"),
+                    )}
                     required={cfp.data.coreFields.abstract.required}
                     value={coreAnswers.abstract}
                     onChange={(event) =>
@@ -6587,10 +6385,15 @@ function PublicCfpPage() {
                   <Field
                     label="Format"
                     name="public-format"
+                    error={problemMessage(problem, "public-format")}
                     required={cfp.data.coreFields.format.required}
                   >
                     <select
                       id="public-format"
+                      {...fieldErrorProps(
+                        "public-format",
+                        problemMessage(problem, "public-format"),
+                      )}
                       required={cfp.data.coreFields.format.required}
                       value={coreAnswers.format}
                       onChange={(event) =>
@@ -6609,10 +6412,15 @@ function PublicCfpPage() {
                   <Field
                     label="Track"
                     name="public-track"
+                    error={problemMessage(problem, "public-track")}
                     required={cfp.data.coreFields.track.required}
                   >
                     <select
                       id="public-track"
+                      {...fieldErrorProps(
+                        "public-track",
+                        problemMessage(problem, "public-track"),
+                      )}
                       required={cfp.data.coreFields.track.required}
                       value={coreAnswers.track}
                       onChange={(event) =>
@@ -6634,126 +6442,54 @@ function PublicCfpPage() {
               </>
             )}
             {step === 1 && (
-              <>
-                <div className="eyebrow">02 · The people</div>
-                <h2>Who will present?</h2>
-                <Field
-                  label="Proposed speaker name"
-                  name="speaker-name"
-                  required={cfp.data.coreFields.proposedSpeakers.required}
-                >
-                  <input
-                    id="speaker-name"
-                    required={cfp.data.coreFields.proposedSpeakers.required}
-                    value={coreAnswers.speakerName}
-                    onChange={(event) =>
-                      setCoreAnswers((current) => ({
-                        ...current,
-                        speakerName: event.target.value,
-                      }))
-                    }
-                  />
-                </Field>
-                <Field
-                  label="Proposed speaker email"
-                  name="speaker-email"
-                  required={cfp.data.coreFields.proposedSpeakers.required}
-                >
-                  <input
-                    id="speaker-email"
-                    required={cfp.data.coreFields.proposedSpeakers.required}
-                    type="email"
-                    value={coreAnswers.speakerEmail}
-                    onChange={(event) =>
-                      setCoreAnswers((current) => ({
-                        ...current,
-                        speakerEmail: event.target.value,
-                      }))
-                    }
-                  />
-                </Field>
-              </>
-            )}
-            {step === 2 && (
-              <>
-                <div className="eyebrow">03 · Event questions</div>
-                <h2>A few details for this event.</h2>
-                {visibleCustomFields(cfp.data.customFields, customAnswers).map(
-                  (field) => (
-                    <PublicCustomField
-                      disabled={false}
-                      field={field}
-                      key={field.key}
-                      value={customAnswers[field.key] ?? ""}
-                      file={
-                        selectedFiles[field.key]?.file
-                          ? { fileName: selectedFiles[field.key]!.file.name }
-                          : draft.fileAnswers[field.key]
-                            ? ({
-                                id: draft.fileAnswers[field.key],
-                                fileName: "Uploaded file",
-                              } as StoredFile)
-                            : undefined
-                      }
-                      onChange={(value) =>
-                        setCustomAnswers((current) => ({
-                          ...current,
-                          [field.key]: value,
-                        }))
-                      }
-                      onFileChange={(file) =>
-                        void selectProposalFile(
-                          field as Extract<CustomField, { type: "file" }>,
-                          file,
-                        )
-                      }
-                      onFileInvalid={() =>
-                        setFileError(`Choose a file for ${field.label}.`)
-                      }
-                    />
-                  ),
-                )}
-                {cfp.data.customFields.length === 0 && (
-                  <p className="muted">
-                    No extra questions. Your proposal is ready for the
-                    submission step.
-                  </p>
-                )}
-              </>
-            )}
-            <div className="public-form-actions">
-              {step > 0 && (
-                <button
-                  className="text-button"
-                  onClick={() => setStep((current) => current - 1)}
-                  type="button"
-                >
-                  Back
-                </button>
-              )}
-              {step < publicCfpSteps.length - 1 ? (
-                <button className="primary-button" type="submit">
-                  Continue
-                </button>
-              ) : (
-                <SubmitProposalButton
-                  signIn={signIn}
-                  submitting={submit.isPending || uploadFile.isPending}
-                />
-              )}
-            </div>
-            {signIn.failure && (
-              <SignInFailureNotice
-                action="Ask for a code again"
-                failure={signIn.failure}
-                secondsLeft={signIn.wait}
+              <ProposedSpeakerStep
+                answers={coreAnswers}
+                heading={heading}
+                onChange={(change) =>
+                  setCoreAnswers((current) => ({ ...current, ...change }))
+                }
+                problem={problem}
+                required={cfp.data.coreFields.proposedSpeakers.required}
               />
             )}
-            {problem && (
-              <p className="form-error" role="alert">
-                {problem}
-              </p>
+            {step === 2 && (
+              <ProposalQuestionsStep
+                disabled={sending}
+                draft={draft}
+                fields={cfp.data.customFields}
+                files={{
+                  ...proposalFiles,
+                  retrySave: (fieldKey) => {
+                    setProblem(undefined);
+                    return proposalFiles.retrySave(fieldKey);
+                  },
+                }}
+                filesRestored={filesRestored}
+                heading={heading}
+                onChange={(change) =>
+                  setCustomAnswers((current) => ({ ...current, ...change }))
+                }
+                problem={problem}
+                signInPath={user ? undefined : signInPath}
+              />
             )}
+            <ProposalFormActions
+              filesReady={filesRestored && !proposalFiles.checking}
+              onBack={() => {
+                setProblem(undefined);
+                setStep((current) => current - 1);
+              }}
+              sending={sending}
+              signIn={signIn}
+              step={step}
+              submitting={submit.isPending || uploadFile.isPending}
+            />
+            <ProposalFormErrors
+              formChanged={draft.formReview !== undefined}
+              problem={proposalError ?? fileError}
+              refusal={submit.error?.message}
+              signIn={signIn}
+            />
           </form>
         </section>
       </div>
@@ -6761,29 +6497,251 @@ function PublicCfpPage() {
   );
 }
 
+function PublicCfpHeader({
+  cfp,
+}: {
+  cfp: Pick<CfpFormContract, "deadline" | "event">;
+}) {
+  return (
+    <header className="public-cfp-header">
+      <Link className="wordmark" to="/">
+        <span className="wordmark-mark">OB</span>
+        <span>{cfp.event.name}</span>
+      </Link>
+      <div className="deadline">
+        <span>Deadline</span>
+        <strong>{formatDeadline(cfp.deadline, cfp.event.timezone)}</strong>
+        <small>
+          Event {formatEventDateRange(cfp.event.startsOn, cfp.event.endsOn)}
+        </small>
+      </div>
+    </header>
+  );
+}
+
+function ProposedSpeakerStep({
+  answers,
+  heading,
+  onChange,
+  problem,
+  required,
+}: {
+  answers: ProposalDraft["coreAnswers"];
+  heading: RefObject<HTMLHeadingElement | null>;
+  onChange: (change: Partial<ProposalDraft["coreAnswers"]>) => void;
+  problem: FieldProblem | undefined;
+  required: boolean;
+}) {
+  return (
+    <>
+      <div className="eyebrow">02 · The people</div>
+      <h2 ref={heading} tabIndex={-1}>
+        Who will present?
+      </h2>
+      <Field
+        label="Proposed speaker name"
+        name="speaker-name"
+        error={problemMessage(problem, "speaker-name")}
+        required={required}
+      >
+        <input
+          id="speaker-name"
+          {...fieldErrorProps(
+            "speaker-name",
+            problemMessage(problem, "speaker-name"),
+          )}
+          required={required}
+          value={answers.speakerName}
+          onChange={(event) => onChange({ speakerName: event.target.value })}
+        />
+      </Field>
+      <Field
+        label="Proposed speaker email"
+        name="speaker-email"
+        error={problemMessage(problem, "speaker-email")}
+        required={required}
+      >
+        <input
+          id="speaker-email"
+          {...fieldErrorProps(
+            "speaker-email",
+            problemMessage(problem, "speaker-email"),
+          )}
+          required={required}
+          type="email"
+          value={answers.speakerEmail}
+          onChange={(event) => onChange({ speakerEmail: event.target.value })}
+        />
+      </Field>
+    </>
+  );
+}
+
+function ProposalQuestionsStep({
+  disabled,
+  draft,
+  fields,
+  files,
+  filesRestored,
+  heading,
+  onChange,
+  problem,
+  signInPath,
+}: {
+  disabled: boolean;
+  draft: ProposalDraft;
+  fields: CustomField[];
+  files: ReturnType<typeof useProposalFiles>;
+  filesRestored: boolean;
+  heading: RefObject<HTMLHeadingElement | null>;
+  onChange: (change: ProposalDraft["customAnswers"]) => void;
+  problem: FieldProblem | undefined;
+  signInPath: string | undefined;
+}) {
+  return (
+    <>
+      <div className="eyebrow">03 · Event questions</div>
+      <h2 ref={heading} tabIndex={-1}>
+        A few details for this event.
+      </h2>
+      {visibleCustomFields(fields, draft.customAnswers).map((field) => (
+        <PublicCustomField
+          disabled={disabled}
+          field={field}
+          key={field.key}
+          value={draft.customAnswers[field.key] ?? ""}
+          error={problemMessage(problem, field.key)}
+          file={{
+            actions: files,
+            keepsAnswers: true,
+            activity: files.activity[field.key],
+            choice: draft.fileChoices?.[field.key],
+            disabled: !filesRestored,
+            signInPath,
+          }}
+          onChange={(value) => onChange({ [field.key]: value })}
+        />
+      ))}
+      {fields.length === 0 && (
+        <p className="muted">
+          No extra questions. Your proposal is ready for the submission step.
+        </p>
+      )}
+    </>
+  );
+}
+
+function ProposalFormActions({
+  filesReady,
+  onBack,
+  sending,
+  signIn,
+  step,
+  submitting,
+}: {
+  filesReady: boolean;
+  onBack: () => void;
+  sending: boolean;
+  signIn: CodeRequest;
+  step: number;
+  submitting: boolean;
+}) {
+  return (
+    <div className="public-form-actions">
+      {step > 0 && (
+        <button
+          className="text-button"
+          disabled={sending}
+          onClick={onBack}
+          type="button"
+        >
+          Back
+        </button>
+      )}
+      {step < publicCfpSteps.length - 1 ? (
+        <button className="primary-button" type="submit">
+          Continue
+        </button>
+      ) : (
+        <SubmitProposalButton
+          blocked={sending || !filesReady}
+          signIn={signIn}
+          submitting={submitting}
+        />
+      )}
+    </div>
+  );
+}
+
+function ProposalFormErrors({
+  formChanged,
+  problem,
+  refusal,
+  signIn,
+}: {
+  formChanged: boolean;
+  problem: string | undefined;
+  refusal: string | undefined;
+  signIn: CodeRequest;
+}) {
+  // A changed form already has its own notice, which explains the refusal.
+  const message = problem ?? (formChanged ? undefined : refusal);
+  return (
+    <>
+      {signIn.failure && (
+        <SignInFailureNotice
+          action="Ask for a code again"
+          failure={signIn.failure}
+          secondsLeft={signIn.wait}
+        />
+      )}
+      {message && (
+        <p className="form-error" role="alert">
+          {message}
+        </p>
+      )}
+    </>
+  );
+}
+
+type ProposalQuestionFile = {
+  actions: ProposalFileActions;
+  activity: FileActivity | undefined;
+  choice: FileChoice | undefined;
+  disabled?: boolean;
+  keepsAnswers?: boolean;
+  signInPath?: string | undefined;
+  url?: string | undefined;
+};
+
 function PublicCustomField({
   disabled,
   field,
   value,
+  error,
   file,
   onChange,
-  onFileChange,
-  onFileInvalid,
 }: {
   disabled: boolean;
   field: CustomField;
   value: string;
-  file: (Pick<StoredFile, "fileName"> & { url?: string }) | undefined;
+  error: string | undefined;
+  file: ProposalQuestionFile;
   onChange: (value: string) => void;
-  onFileChange?: (file: File | undefined) => void;
-  onFileInvalid?: () => void;
 }) {
+  const question = {
+    error,
+    label: field.label,
+    name: field.key,
+    required: field.required,
+  };
   if (field.type === "long_text")
     return (
-      <Field label={field.label} name={field.key} required={field.required}>
+      <Field {...question}>
         <textarea
           disabled={disabled}
           id={field.key}
+          {...fieldErrorProps(field.key, error)}
           required={field.required}
           value={value}
           onChange={(event) => onChange(event.target.value)}
@@ -6792,10 +6750,11 @@ function PublicCustomField({
     );
   if (field.type === "single_select")
     return (
-      <Field label={field.label} name={field.key} required={field.required}>
+      <Field {...question}>
         <select
           disabled={disabled}
           id={field.key}
+          {...fieldErrorProps(field.key, error)}
           required={field.required}
           value={value}
           onChange={(event) => onChange(event.target.value)}
@@ -6809,34 +6768,19 @@ function PublicCustomField({
     );
   if (field.type === "file")
     return (
-      <Field
-        hint={`${formatAcceptedTypes(field.acceptedTypes)} · Up to ${field.maxSizeMb} MB`}
-        label={field.label}
-        name={field.key}
-        required={field.required}
-      >
-        <input
-          accept={field.acceptedTypes.join(",")}
-          disabled={disabled}
-          id={field.key}
-          required={field.required && !file}
-          type="file"
-          onChange={(event) => onFileChange?.(event.target.files?.[0])}
-          onInvalid={onFileInvalid}
-        />
-        {file &&
-          (file.url ? (
-            <a href={file.url}>{file.fileName}</a>
-          ) : (
-            <span>{file.fileName}</span>
-          ))}
-      </Field>
+      <ProposalFileField
+        {...file}
+        disabled={disabled || (file.disabled ?? false)}
+        error={error}
+        field={field}
+      />
     );
   return (
-    <Field label={field.label} name={field.key} required={field.required}>
+    <Field {...question}>
       <input
         disabled={disabled}
         id={field.key}
+        {...fieldErrorProps(field.key, error)}
         required={field.required}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -6873,7 +6817,51 @@ function emptyProposalDraft(): ProposalDraft {
     },
     customAnswers: {},
     fileAnswers: {},
+    fileChoices: {},
   };
+}
+
+function proposalContent(
+  draft: ProposalDraft,
+  fileAnswers: Record<string, StoredFileId>,
+) {
+  const { coreAnswers, customAnswers } = draft;
+  return proposalContentSchema.safeParse({
+    title: coreAnswers.title,
+    abstract: coreAnswers.abstract,
+    format: coreAnswers.format,
+    trackId: coreAnswers.track,
+    proposedSpeakers: [
+      { name: coreAnswers.speakerName, email: coreAnswers.speakerEmail },
+    ],
+    customAnswers,
+    fileAnswers,
+  });
+}
+
+function fileUpload(file: LocalProposalFile) {
+  return {
+    uploadId: file.uploadId,
+    fileName: file.fileName,
+    contentType: file.contentType,
+    contentBase64: bytesToBase64(file.bytes),
+  };
+}
+
+function problemMessage(
+  problem: FieldProblem | undefined,
+  controlId: string,
+): string | undefined {
+  return problem?.controlId === controlId ? problem.message : undefined;
+}
+
+function saveProposalDraft(key: string, draft: ProposalDraft): boolean {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(draft));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function loadProposalDraft(slug: string): ProposalDraft {

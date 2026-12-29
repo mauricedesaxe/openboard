@@ -64,9 +64,11 @@ function answersOffered(
   const questions = changedQuestions(previous?.questions ?? [], form);
   const customAnswers = { ...draft.customAnswers };
   const fileAnswers = { ...draft.fileAnswers };
+  const fileChoices = draft.fileChoices && { ...draft.fileChoices };
   for (const { key } of questions.removed) {
     delete customAnswers[key];
     delete fileAnswers[key];
+    delete fileChoices?.[key];
   }
   const goneChoices = form.customFields.flatMap((field) => {
     const answer = customAnswers[field.key];
@@ -86,6 +88,7 @@ function answersOffered(
       coreAnswers: core.answers,
       customAnswers,
       fileAnswers,
+      fileChoices,
     },
     review: {
       cleared: [
@@ -95,8 +98,8 @@ function answersOffered(
           .map(({ field, answer }) => ({ label: field.label, answer })),
       ],
       removed: questions.removed
-        // A chosen file is kept outside the draft, so a file question is always
-        // named.
+        // Older drafts do not record a chosen file, so a file question is
+        // always named.
         .filter(({ key, type }) => type === "file" || draft.customAnswers[key])
         .map(({ key, label }) => ({
           label,

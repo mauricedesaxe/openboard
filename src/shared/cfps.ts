@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-import { MAX_STORED_FILE_MB } from "./files";
+import {
+  fileTypeLabels,
+  MAX_STORED_FILE_MB,
+  SUPPORTED_FILE_TYPES,
+  supportedFileTypeSchema,
+  usableFileTypes,
+} from "./files";
 
 export type CfpId = string & { readonly __brand: "CfpId" };
 export type TrackId = string & { readonly __brand: "TrackId" };
@@ -74,7 +80,7 @@ export const customFieldSchema = z.discriminatedUnion("type", [
             "Use MIME types such as application/pdf or image/*.",
           ),
       )
-      .min(1)
+      .min(1, "Choose at least one file type.")
       .max(20)
       .refine((types) => new Set(types).size === types.length, {
         message: "Use each accepted type once.",
@@ -168,6 +174,71 @@ export function visibleCustomFields(
   });
 }
 
+export type FileField = Extract<CustomField, { type: "file" }>;
+
+export function customAnswerProblem(
+  field: Exclude<CustomField, FileField>,
+  value: string | undefined,
+): string | undefined {
+  const answer = value?.trim() ?? "";
+  if (!answer) return field.required ? "Answer this question." : undefined;
+  if (field.type === "single_select" && !field.options.includes(answer))
+    return "Choose one of the listed options.";
+  return undefined;
+}
+
+export function isImpossibleFileField(field: CustomField): boolean {
+  return (
+    field.type === "file" && usableFileTypes(field.acceptedTypes).length === 0
+  );
+}
+
+/**
+ * Decides which edits a sealed form still takes. A question that already
+ * accepts something keeps exactly those types, because proposals may hold such
+ * files; one that accepts nothing storable can only gain types.
+ */
+export function isFileTypeCorrection(
+  stored: CustomField[],
+  proposed: CustomField[],
+): boolean {
+  return (
+    stored.length === proposed.length &&
+    stored.every((field, index) => {
+      const next = proposed[index];
+      if (field.type !== "file" || next?.type !== "file")
+        return JSON.stringify(field) === JSON.stringify(next);
+      const usable = usableFileTypes(field.acceptedTypes);
+      const sameQuestion =
+        JSON.stringify({ ...field, acceptedTypes: next.acceptedTypes }) ===
+        JSON.stringify(next);
+      return (
+        sameQuestion &&
+        (usable.length === 0 ||
+          (usable.length === next.acceptedTypes.length &&
+            usable.every((type) => next.acceptedTypes.includes(type))))
+      );
+    })
+  );
+}
+
+const cfpDefinitionInputFieldsSchema = customFieldsSchema.superRefine(
+  (fields, context) => {
+    for (const [index, field] of fields.entries()) {
+      if (
+        field.type === "file" &&
+        !z.array(supportedFileTypeSchema).safeParse(field.acceptedTypes).success
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: `Choose from ${fileTypeLabels(SUPPORTED_FILE_TYPES)}. OpenBoard cannot accept other file types.`,
+          path: [index, "acceptedTypes"],
+        });
+      }
+    }
+  },
+);
+
 export const cfpDefinitionInputSchema = z.object({
   name: nameSchema,
   deadline: z.iso.datetime({ offset: true }),
@@ -178,7 +249,7 @@ export const cfpDefinitionInputSchema = z.object({
     .refine((formats) => new Set(formats).size === formats.length, {
       message: "Use each format once.",
     }),
-  customFields: customFieldsSchema,
+  customFields: cfpDefinitionInputFieldsSchema,
 });
 
 export type CfpDefinitionInput = z.infer<typeof cfpDefinitionInputSchema>;
@@ -198,6 +269,7 @@ export type ExistingCfpDefinitionInput = z.infer<
 export const cfpStatusSchema = z.enum(["draft", "open"]);
 
 export const cfpSchema = cfpDefinitionInputSchema.extend({
+  customFields: customFieldsSchema,
   id: z.string().transform((value) => value as CfpId),
   status: cfpStatusSchema,
   revision: z.number().int().positive(),
