@@ -1,4 +1,6 @@
+import type { PublishedSchedule } from "../../shared/published-schedule";
 import type { Database } from "../database/client";
+import { reportOperationalFailure } from "../observability";
 
 import { renderPublishedScheduleCalendar } from "./ical";
 import { publishedScheduleOpenApiDocument } from "./openapi";
@@ -34,7 +36,13 @@ export async function routePublishedSchedule(
   } catch {
     return scheduleNotFound();
   }
-  const schedule = await findPublishedSchedule(database, slug, url.origin);
+  let schedule: PublishedSchedule | undefined;
+  try {
+    schedule = await findPublishedSchedule(database, slug, url.origin);
+  } catch (error: unknown) {
+    reportOperationalFailure("published_schedule_read_failed", {}, error);
+    return scheduleUnavailable();
+  }
   if (!schedule) return scheduleNotFound();
   const calendar = Boolean(match[2]);
   return publicResponse(
@@ -53,6 +61,18 @@ function scheduleNotFound(): Response {
   return Response.json(
     { code: "SCHEDULE_NOT_FOUND", message: "Published schedule not found." },
     { status: 404, headers: publicHeaders() },
+  );
+}
+
+function scheduleUnavailable(): Response {
+  const headers = publicHeaders();
+  headers.set("Cache-Control", "no-store");
+  return Response.json(
+    {
+      code: "SCHEDULE_UNAVAILABLE",
+      message: "The schedule could not be loaded. Try again in a moment.",
+    },
+    { status: 500, headers },
   );
 }
 

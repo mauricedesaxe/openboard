@@ -192,9 +192,20 @@ export async function createTrpcContext(context: Context) {
   return { ...context, session };
 }
 
+const unexpectedFailureMessage = "Something went wrong. Try again in a moment.";
+
 type TrpcContext = Awaited<ReturnType<typeof createTrpcContext>>;
 
-const trpc = initTRPC.context<TrpcContext>().create({ isDev: false });
+const trpc = initTRPC.context<TrpcContext>().create({
+  isDev: false,
+  errorFormatter: ({ error, shape }) =>
+    // tRPC wraps an unexpected throw and copies its message, which for a
+    // database failure holds the statement and its bound values. Errors raised
+    // here on purpose carry no cause and keep their own message.
+    error.code === "INTERNAL_SERVER_ERROR" && error.cause
+      ? { ...shape, message: unexpectedFailureMessage }
+      : shape,
+});
 
 const authenticatedProcedure = trpc.procedure.use(async ({ ctx, next }) => {
   if (!ctx.session) {

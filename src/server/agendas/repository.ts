@@ -528,12 +528,11 @@ export async function publishAgenda(
             sequence: agendaDeliveryWork.calendarSequence,
           })
           .from(agendaDeliveryWork)
-          .where(
-            inArray(
-              agendaDeliveryWork.agendaItemId,
-              previousStates.map((state) => state.agendaItemId),
-            ),
-          );
+          .innerJoin(
+            agendaItems,
+            eq(agendaItems.id, agendaDeliveryWork.agendaItemId),
+          )
+          .where(eq(agendaItems.agendaId, event.agendaId));
   const publicationId = crypto.randomUUID();
   const revision = (publicationStateRows[0]?.revision ?? 0) + 1;
   const now = new Date();
