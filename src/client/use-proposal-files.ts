@@ -8,13 +8,13 @@ import {
   confirmFile,
   keepPreviousFile,
   rejectFile,
-  withoutKey,
   type RejectedReason,
 } from "./file-choices";
 import type {
   LocalProposalFile,
   ProposalFileStore,
 } from "./proposal-file-store";
+import { withoutKey } from "./without-key";
 
 export type FileActivity = "checking" | "save-failed" | "remove-failed";
 

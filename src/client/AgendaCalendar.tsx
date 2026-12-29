@@ -11,7 +11,12 @@ import momentTimezonePlugin from "@fullcalendar/moment-timezone";
 import FullCalendar from "@fullcalendar/react";
 import timeGridPlugin from "@fullcalendar/timegrid";
 
-import { addDays, toCalendarEvent, trackColor } from "./agenda-calendar-model";
+import {
+  addDays,
+  addLocalMinutes,
+  toCalendarEvent,
+  trackColor,
+} from "./agenda-calendar-model";
 
 type DateClickArg = { dateStr: string };
 
@@ -193,6 +198,7 @@ function AgendaEventCard({
   const item = info.event.extendedProps as Omit<AgendaCalendarItem, "id">;
   return (
     <div
+      data-agenda-item={info.event.id}
       className={`agenda-calendar-card${compact ? " is-compact" : ""}${info.event.id === selectedId ? " is-selected" : ""}${item.canceled ? " is-canceled" : ""}`}
       style={
         { "--track-color": trackColor(item.trackName) } as React.CSSProperties
@@ -223,10 +229,4 @@ function daysBetween(start: string, end: string): number {
     (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) /
       86_400_000,
   );
-}
-
-function addLocalMinutes(value: string, minutes: number): string {
-  const date = new Date(`${value}:00Z`);
-  date.setUTCMinutes(date.getUTCMinutes() + minutes);
-  return date.toISOString().slice(0, 16);
 }

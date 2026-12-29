@@ -13,6 +13,7 @@ import {
 import type { FileChoice, ProposalDraft } from "../shared/submissions";
 
 import type { LocalProposalFile } from "./proposal-file-store";
+import { withoutKey } from "./without-key";
 
 export type ConfirmedFile = { uploadId: string; fileName: string };
 export type RejectedReason = Exclude<
@@ -221,13 +222,4 @@ export function unresolvedFileMessage(
     case "missing":
       return `${name} is no longer saved in this browser, so it is not attached.`;
   }
-}
-
-export function withoutKey<Value>(
-  record: Record<string, Value>,
-  key: string,
-): Record<string, Value> {
-  return Object.fromEntries(
-    Object.entries(record).filter(([candidate]) => candidate !== key),
-  );
 }

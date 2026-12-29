@@ -9,6 +9,7 @@ import { publishedScheduleSchema } from "../src/shared/published-schedule";
 
 import {
   callTrpc,
+  changeAgendaItem,
   getResult,
   signIn,
   testEnvironment,
@@ -251,7 +252,7 @@ describe("build and publish an agenda", () => {
       ).status,
     ).toBe(409);
 
-    await expectOk(
+    await changeAgendaItem(
       "agendas.move",
       {
         slug,
@@ -303,7 +304,7 @@ describe("build and publish an agenda", () => {
       ).status,
     ).toBe(409);
 
-    await expectOk(
+    await changeAgendaItem(
       "agendas.move",
       {
         slug,
@@ -702,7 +703,7 @@ describe("build and publish an agenda", () => {
     await testEnvironment.DB.prepare("DROP TRIGGER fail_agenda_snapshot").run();
     expect((await getPublished(slug)).revision).toBe(1);
 
-    await expectOk(
+    await changeAgendaItem(
       "agendas.cancel",
       { slug, agendaItemId: firstPlacement.id },
       owner.cookie,
@@ -712,7 +713,7 @@ describe("build and publish an agenda", () => {
       (
         await callTrpc(
           "agendas.cancel",
-          { slug, agendaItemId: firstPlacement.id },
+          { slug, agendaItemId: firstPlacement.id, expectedRevision: 1 },
           owner.cookie,
         )
       ).status,
@@ -780,7 +781,7 @@ describe("build and publish an agenda", () => {
       },
     ]);
 
-    await expectOk(
+    await changeAgendaItem(
       "agendas.restore",
       { slug, agendaItemId: firstPlacement.id },
       organizer.cookie,
@@ -1059,7 +1060,7 @@ describe("build and publish an agenda", () => {
       ).body,
       idSchema,
     );
-    await expectOk(
+    await changeAgendaItem(
       "agendas.cancel",
       { slug, agendaItemId: neverPublishedPlacement.id },
       owner.cookie,
@@ -1075,7 +1076,7 @@ describe("build and publish an agenda", () => {
         archived: true,
       }),
     );
-    await expectOk(
+    await changeAgendaItem(
       "agendas.cancel",
       { slug, agendaItemId: firstPlacement.id },
       owner.cookie,
@@ -1112,7 +1113,7 @@ describe("build and publish an agenda", () => {
       ).body,
       idSchema,
     );
-    await expectOk(
+    await changeAgendaItem(
       "agendas.move",
       {
         slug,
@@ -1123,7 +1124,7 @@ describe("build and publish an agenda", () => {
       },
       owner.cookie,
     );
-    await expectOk(
+    await changeAgendaItem(
       "agendas.restore",
       { slug, agendaItemId: neverPublishedPlacement.id },
       owner.cookie,
@@ -1235,7 +1236,7 @@ describe("build and publish an agenda", () => {
       sequence: 0,
     });
 
-    await expectOk(
+    await changeAgendaItem(
       "agendas.unplaceProgram",
       { slug, agendaItemId: programPlacement.id },
       owner.cookie,
@@ -1300,7 +1301,7 @@ describe("build and publish an agenda", () => {
       { slug, expectedRevision: working.revision },
       owner.cookie,
     );
-    await expectOk(
+    await changeAgendaItem(
       "agendas.unplaceProgram",
       { slug, agendaItemId: placement.id },
       owner.cookie,
@@ -1440,18 +1441,13 @@ describe("build and publish an agenda", () => {
     );
     await expectPublicationFailure(slug, owner.cookie);
 
-    await expectOk(
-      "agendas.move",
-      {
-        slug,
-        agendaItemId: placement.id,
-        roomId: fixture.roomId,
-        startsAtLocal: "2028-10-29T02:30",
-        endsAtLocal: "2028-10-29T03:30",
-      },
-      owner.cookie,
-    );
-    await expectPublicationFailure(slug, owner.cookie);
+    // Saving refuses this repeated clock-change hour, but older rows can hold it.
+    await testEnvironment.DB.prepare(
+      "UPDATE agenda_items SET room_id = ?, starts_at_local = '2028-10-29T02:30', ends_at_local = '2028-10-29T03:30' WHERE id = ?",
+    )
+      .bind(fixture.roomId, placement.id)
+      .run();
+    await expectPublicationFailure(slug, owner.cookie, 400);
 
     const beforeInvalidMove = await getWorking(owner.cookie, slug);
     const invalidMove = await callTrpc(
@@ -1462,6 +1458,7 @@ describe("build and publish an agenda", () => {
         roomId: fixture.roomId,
         startsAtLocal: "2028-10-29T10:00",
         endsAtLocal: "2028-10-29T09:00",
+        expectedRevision: 1,
       },
       owner.cookie,
     );
@@ -1484,10 +1481,10 @@ describe("build and publish an agenda", () => {
     );
     expect(publication.status).toBe(400);
     expect(JSON.stringify(publication.body)).toContain(
-      "End time must be after start time.",
+      "End must be after start.",
     );
 
-    await expectOk(
+    await changeAgendaItem(
       "agendas.move",
       {
         slug,

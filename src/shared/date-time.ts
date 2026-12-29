@@ -46,6 +46,9 @@ export function resolveEventLocalDateTime(input: {
   const resolved = eventLocalDateTimeToIso(input);
   if (!resolved) return { status: "invalid" };
   const resolvedTime = new Date(resolved).getTime();
+  if (offsetIsStableAround(resolvedTime, timezone)) {
+    return { status: "resolved", iso: resolved };
+  }
   const matchingInstants = new Set<number>();
   for (
     let offsetMinutes = -maximumTimezoneOverlapMinutes;
@@ -65,6 +68,14 @@ export function resolveEventLocalDateTime(input: {
   return matchingInstants.size === 1
     ? { status: "resolved", iso: resolved }
     : { status: "ambiguous" };
+}
+
+/** No timezone changes its offset twice within the six-hour window, so equal offsets at both edges mean every wall time in it occurs once. Agenda reads check every placement, and the minute scan costs hundreds of format calls each. */
+function offsetIsStableAround(instant: number, timezone: string): boolean {
+  const windowMs = maximumTimezoneOverlapMinutes * millisecondsPerMinute;
+  const offsetAt = (time: number) =>
+    datePartsAsUtc(new Date(time), timezone) - time;
+  return offsetAt(instant - windowMs) === offsetAt(instant + windowMs);
 }
 
 export function isoToEventLocalDateTime(input: {
