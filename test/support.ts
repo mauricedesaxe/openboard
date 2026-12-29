@@ -141,3 +141,28 @@ export function workerFetch(
 ): Promise<Response> {
   return worker.default.fetch(new Request(`https://localhost${path}`, init));
 }
+
+export async function createEvent(cookie: string, slug: string) {
+  const response = await callTrpc(
+    "events.create",
+    {
+      name: slug.replaceAll("-", " "),
+      slug,
+      startsOn: "2027-10-01",
+      endsOn: "2027-10-03",
+      timezone: "UTC",
+    },
+    cookie,
+  );
+  expect(response.status).toBe(200);
+}
+
+export async function eventId(slug: string) {
+  const event = await testEnvironment.DB.prepare(
+    "SELECT id FROM events WHERE slug = ?",
+  )
+    .bind(slug)
+    .first<{ id: string }>();
+  expect(event).toBeTruthy();
+  return event?.id ?? "";
+}

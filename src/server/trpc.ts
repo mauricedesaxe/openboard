@@ -102,8 +102,8 @@ import {
   findEventForUser,
   listEventsForUser,
   renameOwnedEvent,
-  updateEventSettings,
 } from "./events/repository";
+import { eventSettingsErrors, updateEventSettings } from "./events/settings";
 import { getEventWorkspace } from "./events/workspace";
 import { reportOperationalFailure } from "./observability";
 import {
@@ -500,13 +500,7 @@ export const appRouter = trpc.router({
         );
         if (!result.ok) {
           if (result.error === "not_found") throwEventNotFound();
-          throw new TRPCError({
-            code: "CONFLICT",
-            message:
-              result.error === "revision_conflict"
-                ? "These event settings changed elsewhere. Reload and try again."
-                : "Move agenda items inside the event dates before changing these settings. The timezone cannot change after agenda placement starts.",
-          });
+          throw new TRPCError(eventSettingsErrors[result.error]);
         }
         return result.value;
       }),

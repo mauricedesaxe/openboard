@@ -10,6 +10,7 @@ import {
 } from "../shared/agendas";
 
 import { AgendaCalendar, type AgendaCalendarItem } from "./AgendaCalendar";
+import { EventHomeLink } from "./EventHomeLink";
 import { MutationStatus } from "./MutationStatus";
 import {
   addDays,
@@ -484,9 +485,7 @@ export function AgendaPage() {
   return (
     <div className="page agenda-page">
       <div className="agenda-page-nav">
-        <Link className="arrow-link" to={`/events/${slug}`}>
-          ← Event overview
-        </Link>
+        <EventHomeLink label="Event overview" slug={slug} />
         <Link className="text-button" to={`/events/${slug}/schedule`}>
           View public agenda
         </Link>

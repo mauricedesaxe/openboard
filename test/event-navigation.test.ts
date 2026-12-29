@@ -73,4 +73,18 @@ describe("event navigation", () => {
       "/events/reviewer-event",
     );
   });
+
+  // Intent: the Home of an event stored at the address "new" was unreachable.
+  test("keeps an event at the create address reachable", () => {
+    const reserved = { ...owner, slug: "new" };
+    expect(eventSlugFromPath("/events/new")).toBeUndefined();
+    expect(eventSlugFromPath("/events/new/home")).toBe("new");
+    expect(eventSlugFromPath("/events/new/settings")).toBe("new");
+    expect(eventSwitchPath("/events/current", reserved)).toBe(
+      "/events/new/home",
+    );
+    expect(eventSwitchPath("/events/new/home", owner)).toBe(
+      "/events/owner-event",
+    );
+  });
 });

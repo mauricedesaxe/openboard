@@ -1,7 +1,9 @@
 import { desc, eq, sql } from "drizzle-orm";
 
+import { deadlineCountdown, eventHasEnded } from "../../shared/event-dates";
 import { ORGANIZER_CFP_AREA } from "../../shared/event-routes";
-import type { UserId } from "../../shared/events";
+import { groupTeamMembers } from "../../shared/event-team";
+import type { Event, UserId } from "../../shared/events";
 import { getWorkingAgenda } from "../agendas/repository";
 import { getCfpSetup } from "../cfps/repository";
 import { listCommunicationFailures } from "../communications/repository";
@@ -40,8 +42,9 @@ export async function getEventWorkspace(
     ? await listOwnReviewAssignments(database, userId, slug, reviewerRound.id)
     : [];
 
+  const now = new Date();
   const attention = organizer
-    ? organizerAttention(slug, {
+    ? organizerAttention(event, now, {
         cfp,
         review,
         agenda,
@@ -54,6 +57,17 @@ export async function getEventWorkspace(
     (assignment) => assignment.review === null,
   ).length;
 
+  const statuses: EventStatus[] = organizer
+    ? [
+        cfpStatus(cfp),
+        reviewStatus(review),
+        agendaStatus(agenda),
+        readinessStatus(readiness),
+        ...(event.access === "owner" ? [teamStatus(team)] : []),
+        communicationStatus(communications),
+      ]
+    : [];
+
   return {
     event,
     attention,
@@ -63,18 +77,12 @@ export async function getEventWorkspace(
           remaining: remainingReviews,
           assigned: myReviews.length,
           cfpDeadline: reviewerRound?.cfpDeadline ?? null,
+          cfpDeadlinePassed: reviewerRound
+            ? new Date(reviewerRound.cfpDeadline) <= now
+            : false,
         }
       : null,
-    statuses: organizer
-      ? [
-          cfpStatus(cfp),
-          reviewStatus(review),
-          agendaStatus(agenda),
-          readinessStatus(readiness),
-          ...(event.access === "owner" ? [teamStatus(team)] : []),
-          communicationStatus(communications),
-        ]
-      : [],
+    statuses,
   };
 }
 
@@ -105,6 +113,15 @@ type OrganizerState = {
   team: Awaited<ReturnType<typeof listEventTeam>> | null;
 };
 
+type EventStatus = {
+  key: string;
+  label: string;
+  value: string;
+  detail: string;
+  deadline?: string;
+  href: string;
+};
+
 type AttentionItem = {
   key: string;
   severity: "critical" | "warning";
@@ -115,67 +132,81 @@ type AttentionItem = {
   deadline: string | null;
 };
 
-function organizerAttention(
-  slug: string,
-  state: OrganizerState,
+function cfpAttention(
+  event: Event,
+  now: Date,
+  cfp: OrganizerState["cfp"],
 ): AttentionItem[] {
-  const items: AttentionItem[] = [];
-  const route = (area: string) => `/events/${slug}/${area}`;
-  const openCfp = state.cfp?.open;
-  const draftCfp = state.cfp?.draft;
-  if (!openCfp && !draftCfp) {
-    items.push(
-      attention(
-        "cfp",
+  const item = (
+    severity: AttentionItem["severity"],
+    title: string,
+    detail: string,
+    deadline: string | null,
+  ) => [
+    attention(
+      "cfp",
+      severity,
+      title,
+      detail,
+      1,
+      `/events/${event.slug}/${ORGANIZER_CFP_AREA}`,
+      deadline,
+    ),
+  ];
+  // After the event no deadline is accepted, so no call can be created or opened.
+  if (!cfp?.open) {
+    if (eventHasEnded(event, now)) return [];
+    if (!cfp?.draft) {
+      return item(
         "warning",
         "The CFP is not configured",
         "Create the proposal form before inviting submissions.",
-        1,
-        route(ORGANIZER_CFP_AREA),
         null,
-      ),
-    );
-  } else if (!openCfp && draftCfp) {
-    items.push(
-      attention(
-        "cfp",
-        "warning",
-        "The CFP is still a draft",
-        "Open it when the proposal form is ready.",
-        1,
-        route(ORGANIZER_CFP_AREA),
-        draftCfp.deadline,
-      ),
-    );
-  } else if (openCfp) {
-    const days = daysUntil(openCfp.deadline);
-    if (days < 0) {
-      items.push(
-        attention(
-          "cfp",
-          "critical",
-          "The CFP deadline passed",
-          "Close proposal intake or update the deadline.",
-          1,
-          route(ORGANIZER_CFP_AREA),
-          openCfp.deadline,
-        ),
-      );
-    } else if (days <= 7) {
-      items.push(
-        attention(
-          "cfp",
-          "warning",
-          `The CFP closes in ${days} ${days === 1 ? "day" : "days"}`,
-          "Check the form and deadline before intake closes.",
-          1,
-          route(ORGANIZER_CFP_AREA),
-          openCfp.deadline,
-        ),
       );
     }
+    return item(
+      "warning",
+      "The CFP is still a draft",
+      new Date(cfp.draft.deadline) <= now
+        ? "Its deadline has passed. Choose a new one before opening it."
+        : "Open it when the proposal form is ready.",
+      cfp.draft.deadline,
+    );
   }
 
+  const { deadline } = cfp.open;
+  const countdown = deadlineCountdown({
+    deadline,
+    timezone: event.timezone,
+    now,
+  });
+  // Once the event is over the deadline cannot move, so there is nothing to do.
+  if (countdown.status === "passed" && !eventHasEnded(event, now)) {
+    return item(
+      "critical",
+      "The CFP deadline passed",
+      "New proposals are refused. Move the deadline to reopen the call.",
+      deadline,
+    );
+  }
+  if (countdown.status === "upcoming" && countdown.withinWeek) {
+    return item(
+      "warning",
+      `The CFP closes ${closingDay(countdown.days)}`,
+      "Check the form and deadline before intake closes.",
+      deadline,
+    );
+  }
+  return [];
+}
+
+function organizerAttention(
+  event: Event,
+  now: Date,
+  state: OrganizerState,
+): AttentionItem[] {
+  const items = cfpAttention(event, now, state.cfp);
+  const route = (area: string) => `/events/${event.slug}/${area}`;
   if (state.review) {
     const incomplete = state.review.submissions.reduce(
       (count, submission) =>
@@ -326,21 +357,20 @@ function attention(
 }
 
 function cfpStatus(cfp: OrganizerState["cfp"]) {
+  const card = { key: "cfp", label: "CFP", href: ORGANIZER_CFP_AREA };
   const current = cfp?.open ?? cfp?.draft;
+  if (!current) {
+    return { ...card, value: "Not configured", detail: "No proposal form" };
+  }
+  const { deadline, publicationStatus } = current;
+  if (publicationStatus === "closed") {
+    return { ...card, value: "Closed", detail: "Closed", deadline };
+  }
   return {
-    key: "cfp",
-    label: "CFP",
-    value: current
-      ? cfp?.open
-        ? cfp.open.publicationStatus === "closed"
-          ? "Closed"
-          : "Open"
-        : "Draft"
-      : "Not configured",
-    detail: current?.deadline
-      ? `Deadline ${current.deadline.slice(0, 10)}`
-      : "No proposal form",
-    href: ORGANIZER_CFP_AREA,
+    ...card,
+    value: publicationStatus === "open" ? "Open" : "Draft",
+    detail: "Deadline",
+    deadline,
   };
 }
 
@@ -398,7 +428,7 @@ function readinessStatus(readiness: OrganizerState["readiness"]) {
 }
 
 function teamStatus(team: OrganizerState["team"]) {
-  const people = team ? team.roles.length + 1 : 0;
+  const people = team ? groupTeamMembers(team.owner, team.roles).length : 0;
   const pending =
     team?.invitations.filter((invitation) => invitation.usable).length ?? 0;
   const expired =
@@ -434,8 +464,10 @@ function communicationStatus(communications: OrganizerState["communications"]) {
   };
 }
 
-function daysUntil(value: string): number {
-  return Math.ceil((Date.parse(value) - Date.now()) / 86_400_000);
+function closingDay(days: number): string {
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  return `in ${days} days`;
 }
 
 function severityRank(severity: AttentionItem["severity"]): number {

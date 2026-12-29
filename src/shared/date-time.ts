@@ -258,3 +258,15 @@ function dateTimeParts(date: Date, timezone: string) {
     year: value("year"),
   };
 }
+
+/** The deadline picker has no seconds, so an untouched deadline comes back rounded to the minute. */
+export function isSameLocalMinute(
+  left: string,
+  right: string,
+  timezone: string,
+): boolean {
+  return (
+    isoToEventLocalDateTime({ instant: left, timezone }) ===
+    isoToEventLocalDateTime({ instant: right, timezone })
+  );
+}

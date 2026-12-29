@@ -36,3 +36,40 @@ export const revokeInvitationSchema = z.object({
   slug: eventInputSchema.shape.slug,
   invitationId: z.string().transform((value) => value as InvitationId),
 });
+
+type TeamPerson = { id: string; email: string };
+type TeamGrant = { id: string; userId: string; email: string; role: EventRole };
+
+export type TeamMember = {
+  userId: string;
+  email: string;
+  owner: boolean;
+  grants: Array<{ id: string; role: EventRole }>;
+};
+
+/** One entry per person, the owner first, keeping every separate role grant. */
+export function groupTeamMembers(
+  owner: TeamPerson | undefined,
+  roles: TeamGrant[],
+): TeamMember[] {
+  const members = new Map<string, TeamMember>();
+  if (owner) {
+    members.set(owner.id, {
+      userId: owner.id,
+      email: owner.email,
+      owner: true,
+      grants: [],
+    });
+  }
+  for (const { id, userId, email, role } of roles) {
+    const member = members.get(userId) ?? {
+      userId,
+      email,
+      owner: false,
+      grants: [],
+    };
+    member.grants.push({ id, role });
+    members.set(userId, member);
+  }
+  return [...members.values()];
+}

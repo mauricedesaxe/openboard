@@ -3,7 +3,14 @@ import { z } from "zod";
 
 import { eventSchema } from "../src/shared/events";
 
-import { callTrpc, getResult, signIn, testEnvironment } from "./support";
+import {
+  callTrpc,
+  createEvent,
+  eventId,
+  getResult,
+  signIn,
+  testEnvironment,
+} from "./support";
 
 const workspaceSchema = z.object({
   event: eventSchema,
@@ -11,6 +18,7 @@ const workspaceSchema = z.object({
     z.object({
       key: z.string(),
       severity: z.enum(["critical", "warning"]),
+      title: z.string(),
       href: z.string(),
     }),
   ),
@@ -20,10 +28,16 @@ const workspaceSchema = z.object({
       remaining: z.number(),
       assigned: z.number(),
       cfpDeadline: z.string().nullable(),
+      cfpDeadlinePassed: z.boolean(),
     })
     .nullable(),
   statuses: z.array(
-    z.object({ key: z.string(), href: z.string(), value: z.string() }),
+    z.object({
+      key: z.string(),
+      href: z.string(),
+      value: z.string(),
+      deadline: z.string().optional(),
+    }),
   ),
 });
 
@@ -138,7 +152,18 @@ describe("event workspace", () => {
     );
 
     expect(workspace.statuses).toContainEqual(
-      expect.objectContaining({ key: "cfp", value: "Closed" }),
+      expect.objectContaining({
+        key: "cfp",
+        value: "Closed",
+        deadline: "2020-01-01T00:00:00Z",
+      }),
+    );
+    expect(workspace.attention).toContainEqual(
+      expect.objectContaining({
+        key: "cfp",
+        severity: "critical",
+        title: "The CFP deadline passed",
+      }),
     );
   });
 
@@ -231,6 +256,7 @@ describe("event workspace", () => {
       remaining: 1,
       assigned: 1,
       cfpDeadline: "2027-09-01T00:00:00Z",
+      cfpDeadlinePassed: false,
     });
   });
 
@@ -316,31 +342,6 @@ describe("event workspace", () => {
     );
   });
 });
-
-async function createEvent(cookie: string, slug: string) {
-  const response = await callTrpc(
-    "events.create",
-    {
-      name: slug.replaceAll("-", " "),
-      slug,
-      startsOn: "2027-10-01",
-      endsOn: "2027-10-03",
-      timezone: "UTC",
-    },
-    cookie,
-  );
-  expect(response.status).toBe(200);
-}
-
-async function eventId(slug: string) {
-  const event = await testEnvironment.DB.prepare(
-    "SELECT id FROM events WHERE slug = ?",
-  )
-    .bind(slug)
-    .first<{ id: string }>();
-  expect(event).toBeTruthy();
-  return event?.id as string;
-}
 
 async function insertTrack(eventId: string, now: number): Promise<string> {
   const trackId = crypto.randomUUID();

@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import { RESERVED_EVENT_SLUG } from "./event-routes";
+import { isSupportedTimezone } from "./timezones";
+
 export type EventId = string & { readonly __brand: "EventId" };
 export type RoomId = string & { readonly __brand: "RoomId" };
 export type UserId = string & { readonly __brand: "UserId" };
@@ -7,11 +10,6 @@ export type EventAccess = "owner" | "organizer" | "reviewer";
 export type EventPermission = "organizer" | "reviewer";
 
 export const roomIdSchema = z.uuid().transform((value) => value as RoomId);
-
-const supportedTimezones = new Set([
-  "UTC",
-  ...Intl.supportedValuesOf("timeZone"),
-]);
 
 const eventDetailsSchema = z
   .object({
@@ -24,10 +22,7 @@ const eventDetailsSchema = z
     endsOn: z.iso.date({ error: "Choose an end date." }),
     timezone: z
       .string()
-      .refine(
-        (value) => supportedTimezones.has(value),
-        "Choose an IANA timezone.",
-      ),
+      .refine(isSupportedTimezone, "Choose a timezone from the list."),
   })
   .superRefine(({ startsOn, endsOn }, context) => {
     if (startsOn > endsOn) {
@@ -51,9 +46,18 @@ const eventSlugSchema = z
 
 export const eventInputSchema = eventDetailsSchema
   .safeExtend({ slug: eventSlugSchema })
-  .superRefine(({ startsOn, timezone }, context) => {
+  .superRefine(({ slug, startsOn, timezone }, context) => {
+    // Refused here rather than in the slug field, whose shape also reads events
+    // stored under the address before it was reserved.
+    if (slug === RESERVED_EVENT_SLUG) {
+      context.addIssue({
+        code: "custom",
+        message: `“${RESERVED_EVENT_SLUG}” is reserved. Add another word or the year.`,
+        path: ["slug"],
+      });
+    }
     if (
-      supportedTimezones.has(timezone) &&
+      isSupportedTimezone(timezone) &&
       startsOn < dateInTimezone(new Date(), timezone)
     ) {
       context.addIssue({
@@ -67,6 +71,16 @@ export const eventInputSchema = eventDetailsSchema
 export const eventSettingsInputSchema = eventDetailsSchema.safeExtend({
   slug: eventSlugSchema,
   expectedRevision: z.number().int().positive(),
+  cfpDeadlines: z
+    .array(
+      z.object({
+        cfpId: z.string().min(1),
+        expectedDeadline: z.iso.datetime({ offset: true }),
+        deadline: z.iso.datetime({ offset: true }),
+      }),
+    )
+    .max(10)
+    .optional(),
 });
 
 export function slugifyEventName(name: string) {
@@ -94,13 +108,6 @@ export const eventSchema = eventDetailsSchema.extend({
 });
 
 export type Event = z.infer<typeof eventSchema>;
-
-export function listTimezones(): string[] {
-  return [
-    "UTC",
-    ...[...supportedTimezones].filter((timezone) => timezone !== "UTC").sort(),
-  ];
-}
 
 function dateInTimezone(date: Date, timezone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", {
