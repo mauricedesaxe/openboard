@@ -58,6 +58,8 @@ export const submitProposalSchema = proposalContentSchema.extend({
   slug: z.string().min(1),
   cfpId: z.uuid().transform((value) => value as CfpId),
   clientDraftId: z.uuid(),
+  /** Absent only from a page loaded before revisions were introduced. */
+  formRevision: z.number().int().positive().optional(),
 });
 
 export type ProposalContent = z.infer<typeof proposalContentSchema>;
@@ -89,6 +91,7 @@ export const replaceSubmissionSpeakerInvitationSchema =
 export const proposalDraftSchema = z.object({
   clientDraftId: z.uuid(),
   submitAfterSignIn: z.boolean().default(false),
+  formRevision: z.number().int().positive().optional(),
   step: z.number().int().min(0).max(2),
   coreAnswers: z.object({
     abstract: z.string(),

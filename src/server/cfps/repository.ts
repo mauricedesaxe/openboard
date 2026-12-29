@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull } from "drizzle-orm";
+import { and, eq, exists, isNull, or } from "drizzle-orm";
 
 import {
   cfpFormContractSchema,
@@ -137,6 +137,7 @@ export async function createDraftCfp(
       id,
       ...input,
       status: "draft",
+      revision: 1,
       structureLocked: false,
     },
   };
@@ -158,6 +159,7 @@ export async function updateDraftCfp(
       deadline: cfps.deadline,
       formatsJson: cfps.formatsJson,
       lockedAt: cfps.structureLockedAt,
+      revision: cfps.revision,
       status: cfps.status,
     })
     .from(cfps)
@@ -166,7 +168,7 @@ export async function updateDraftCfp(
   if (!existing) {
     return { ok: false, error: "not_found" };
   }
-  if (existing.deadline !== input.expectedDeadline) {
+  if (!matchesExpectedVersion(existing, input)) {
     return { ok: false, error: "cfp_changed" };
   }
   const deadlineUnchanged = isSameLocalMinute(
@@ -182,111 +184,61 @@ export async function updateDraftCfp(
       return { ok: false, error: "deadline_passed" };
     }
   }
+  const formatsJson = JSON.stringify(input.formats);
+  const customFieldsJson = JSON.stringify(input.customFields);
   if (
     existing.lockedAt &&
-    (existing.formatsJson !== JSON.stringify(input.formats) ||
-      existing.customFieldsJson !== JSON.stringify(input.customFields))
+    (existing.formatsJson !== formatsJson ||
+      existing.customFieldsJson !== customFieldsJson)
   ) {
     return { ok: false, error: "structure_locked" };
   }
   const deadline = deadlineUnchanged ? existing.deadline : input.deadline;
 
   try {
-    const result = await database
-      .update(cfps)
-      .set({
-        name: input.name,
-        deadline,
-        ...(existing.lockedAt
-          ? {}
-          : {
-              formatsJson: JSON.stringify(input.formats),
-              customFieldsJson: JSON.stringify(input.customFields),
-            }),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(cfps.id, cfpId),
-          eq(cfps.eventId, event.id),
-          eq(cfps.deadline, input.expectedDeadline),
-          eq(cfps.status, existing.status),
-          existing.lockedAt ? undefined : isNull(cfps.structureLockedAt),
-          eventIsAtRevision(database, event),
-        ),
-      );
-    if (result.meta.changes === 0) {
-      const [latest] = await database
-        .select({
-          customFieldsJson: cfps.customFieldsJson,
-          deadline: cfps.deadline,
-          formatsJson: cfps.formatsJson,
-          lockedAt: cfps.structureLockedAt,
-          status: cfps.status,
+    const [result, [saved]] = await database.batch([
+      database
+        .update(cfps)
+        .set({
+          name: input.name,
+          deadline,
+          formatsJson,
+          customFieldsJson,
+          updatedAt: new Date(),
         })
-        .from(cfps)
-        .where(and(eq(cfps.id, cfpId), eq(cfps.eventId, event.id)))
-        .limit(1);
-      if (!latest) return { ok: false, error: "not_found" };
-      if (await changedSince(database, event, existing, latest)) {
-        return { ok: false, error: "cfp_changed" };
-      }
-      if (
-        latest.lockedAt &&
-        latest.formatsJson === JSON.stringify(input.formats) &&
-        latest.customFieldsJson === JSON.stringify(input.customFields)
-      ) {
-        const metadataResult = await database
-          .update(cfps)
-          .set({
-            name: input.name,
-            deadline,
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(cfps.id, cfpId),
-              eq(cfps.eventId, event.id),
-              eq(cfps.deadline, latest.deadline),
-              eq(cfps.status, latest.status),
-              eq(cfps.structureLockedAt, latest.lockedAt),
-              eventIsAtRevision(database, event),
+        .where(
+          and(
+            eq(cfps.id, cfpId),
+            eq(cfps.eventId, event.id),
+            eq(cfps.revision, existing.revision),
+            eventIsAtRevision(database, event),
+            or(
+              isNull(cfps.structureLockedAt),
+              and(
+                eq(cfps.formatsJson, formatsJson),
+                eq(cfps.customFieldsJson, customFieldsJson),
+              ),
             ),
-          );
-        if (metadataResult.meta.changes > 0) {
-          return {
-            ok: true,
-            value: {
-              id: cfpId,
-              name: input.name,
-              deadline,
-              formats: input.formats,
-              customFields: input.customFields,
-              status: existing.status,
-              structureLocked: true,
-            },
-          };
-        }
-        return { ok: false, error: "cfp_changed" };
-      }
-      return { ok: false, error: "structure_locked" };
+          ),
+        ),
+      database
+        .select()
+        .from(cfps)
+        .where(and(eq(cfps.id, cfpId), eq(cfps.eventId, event.id))),
+    ]);
+    if (!saved) return { ok: false, error: "not_found" };
+    if (result.meta.changes === 0) {
+      return {
+        ok: false,
+        error: (await changedSince(database, event, existing, saved))
+          ? "cfp_changed"
+          : "structure_locked",
+      };
     }
+    return { ok: true, value: parseCfp(saved) };
   } catch {
     return { ok: false, error: "persistence_failed" };
   }
-
-  return {
-    ok: true,
-    value: {
-      id: cfpId,
-      name: input.name,
-      deadline,
-      formats: input.formats,
-      customFields: input.customFields,
-      status: existing.status,
-      structureLocked: existing.lockedAt !== null,
-    },
-  };
 }
 
 export async function saveAndOpenCfp(
@@ -317,6 +269,7 @@ export async function saveAndOpenCfp(
     .select({
       deadline: cfps.deadline,
       lockedAt: cfps.structureLockedAt,
+      revision: cfps.revision,
       status: cfps.status,
     })
     .from(cfps)
@@ -326,7 +279,7 @@ export async function saveAndOpenCfp(
     return { ok: false, error: "not_found" };
   }
   if (target.lockedAt) return { ok: false, error: "structure_locked" };
-  if (target.deadline !== input.expectedDeadline) {
+  if (!matchesExpectedVersion(target, input)) {
     return { ok: false, error: "cfp_changed" };
   }
   const deadlineUnchanged = isSameLocalMinute(
@@ -354,8 +307,7 @@ export async function saveAndOpenCfp(
         and(
           eq(cfps.id, cfpId),
           eq(cfps.eventId, event.id),
-          eq(cfps.deadline, input.expectedDeadline),
-          eq(cfps.status, currentOpen ? "open" : "draft"),
+          eq(cfps.revision, target.revision),
           isNull(cfps.structureLockedAt),
           eventIsAtRevision(database, event),
           exists(
@@ -371,9 +323,8 @@ export async function saveAndOpenCfp(
     if (result.meta.changes === 0) {
       const [latest] = await database
         .select({
-          deadline: cfps.deadline,
           lockedAt: cfps.structureLockedAt,
-          status: cfps.status,
+          revision: cfps.revision,
         })
         .from(cfps)
         .where(and(eq(cfps.id, cfpId), eq(cfps.eventId, event.id)))
@@ -419,6 +370,7 @@ export async function findPublicCfp(
   const [row] = await database
     .select({
       cfpId: cfps.id,
+      formRevision: cfps.formRevision,
       name: cfps.name,
       deadline: cfps.deadline,
       formatsJson: cfps.formatsJson,
@@ -454,6 +406,7 @@ export async function findPublicCfp(
         timezone: row.timezone,
       },
       cfpId: row.cfpId,
+      formRevision: row.formRevision,
       name: row.name,
       deadline: row.deadline,
       coreFields: {
@@ -470,17 +423,16 @@ export async function findPublicCfp(
   };
 }
 
-type CallState = Pick<typeof cfps.$inferSelect, "deadline" | "status">;
+type CallVersion = Pick<typeof cfps.$inferSelect, "revision">;
 
 async function changedSince(
   database: Database,
   event: Event,
-  read: CallState,
-  latest: CallState,
+  read: CallVersion,
+  latest: CallVersion,
 ): Promise<boolean> {
   return (
-    latest.deadline !== read.deadline ||
-    latest.status !== read.status ||
+    latest.revision !== read.revision ||
     (await eventChangedSince(database, event))
   );
 }
@@ -493,12 +445,24 @@ function fallsAfterEvent(event: Event, deadline: string): boolean {
   });
 }
 
+function matchesExpectedVersion(
+  current: { deadline: string; revision: number },
+  input: ExistingCfpDefinitionInput,
+): boolean {
+  return (
+    current.deadline === input.expectedDeadline &&
+    (input.expectedRevision === undefined ||
+      current.revision === input.expectedRevision)
+  );
+}
+
 function parseCfp(row: typeof cfps.$inferSelect): Cfp {
   return cfpSchema.parse({
     id: row.id,
     name: row.name,
     deadline: row.deadline,
     status: row.status,
+    revision: row.revision,
     formats: JSON.parse(row.formatsJson) as unknown,
     customFields: customFieldsSchema.parse(
       JSON.parse(row.customFieldsJson) as unknown,
