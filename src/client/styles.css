@@ -517,6 +517,30 @@ a {
   font-size: 13px;
   line-height: 1.5;
 }
+.retry-notice {
+  border: 1px solid #765500;
+  border-left-width: 4px;
+  padding: 12px 15px;
+  color: #765500;
+  background: rgba(217, 255, 86, 0.28);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.retry-notice p {
+  margin: 0;
+}
+.retry-notice p + p {
+  margin-top: 6px;
+}
+.retry-notice strong {
+  font: 500 13px "DM Mono";
+}
+.retry-ready {
+  margin: 0;
+  color: #185f43;
+  font-size: 13px;
+  line-height: 1.5;
+}
 .mutation-notice {
   margin: 16px 0 0;
   border: 1px solid currentColor;
