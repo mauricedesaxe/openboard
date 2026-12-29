@@ -512,6 +512,22 @@ a {
   border: 1px dashed var(--orange);
   font: 12px "DM Mono";
 }
+.form-changed {
+  margin: 0 0 32px;
+  padding: 14px 16px;
+  border: 1px solid var(--danger);
+  border-left-width: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.form-changed ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.form-changed strong {
+  color: var(--danger);
+}
 .form-error {
   color: #a22d18;
   font-size: 13px;
@@ -2152,6 +2168,54 @@ a {
   padding: 14px 16px;
   border: 1px solid var(--orange);
   color: #a22d18;
+}
+.cfp-conflict {
+  margin-top: 28px;
+  padding: 18px 20px;
+  border: 1px solid var(--danger);
+  border-left-width: 4px;
+  display: grid;
+  gap: 16px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.cfp-conflict :is(h3, h4, p, ul) {
+  margin: 0;
+}
+.cfp-conflict h3 {
+  color: var(--danger);
+  font-size: 15px;
+}
+.cfp-conflict :is(h4, legend) {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 400;
+}
+.cfp-conflict fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.cfp-conflict ul {
+  padding-left: 18px;
+}
+.cfp-conflict strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.cfp-conflict label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding-top: 10px;
+  cursor: pointer;
+}
+.cfp-conflict input[type="radio"] {
+  width: auto;
+  margin: 4px 0 0;
+  accent-color: var(--ink);
 }
 .builder-title,
 .custom-field-heading,

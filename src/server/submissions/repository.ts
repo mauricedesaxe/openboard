@@ -80,7 +80,11 @@ type ProposalWriteResult =
 type ValidatedProposalInput = Pick<
   ProposalContent,
   "abstract" | "customAnswers" | "fileAnswers" | "format" | "title" | "trackId"
-> & { ownerUserId: UserId; clientDraftId: string };
+> & {
+  ownerUserId: UserId;
+  clientDraftId: string;
+  formRevision?: number | undefined;
+};
 
 type SubmitProposalResult =
   | {
@@ -119,11 +123,13 @@ export async function submitProposal(
       : { ok: false, error: "persistence_failed" };
   }
 
-  const validated = await validateProposal(database, input.slug, input.cfpId, {
-    ...input,
-    ownerUserId,
-    clientDraftId: input.clientDraftId,
-  });
+  const proposalToValidate = { ...input, ownerUserId };
+  const validated = await validateProposal(
+    database,
+    input.slug,
+    input.cfpId,
+    proposalToValidate,
+  );
   if (!validated.ok) return validated;
   const pendingFiles = await listPendingProposalFiles(
     database,
@@ -196,7 +202,8 @@ export async function submitProposal(
         id: submissionId,
         eventId: validated.eventId,
         cfpId: input.cfpId,
-        cfpRevision: validated.revision,
+        cfpRevision: validated.cfpUpdatedAt,
+        formRevision: validated.formRevision,
         ownerUserId,
         clientDraftId: input.clientDraftId,
         trackId: input.trackId,
@@ -253,12 +260,18 @@ export async function submitProposal(
       ...communicationInsertStatements(database, confirmation),
       database
         .update(cfps)
-        .set({ structureLockedAt: now, updatedAt: now })
-        .where(eq(cfps.id, input.cfpId)),
+        .set({ structureLockedAt: now })
+        .where(and(eq(cfps.id, input.cfpId), isNull(cfps.structureLockedAt))),
     ]);
   } catch (error: unknown) {
     if (String(error).includes("stale_cfp")) {
-      return { ok: false, error: "cfp_changed" };
+      const latest = await validateProposal(
+        database,
+        input.slug,
+        input.cfpId,
+        proposalToValidate,
+      );
+      return latest.ok ? { ok: false, error: "cfp_changed" } : latest;
     }
     if (String(error).includes("UNIQUE constraint failed")) {
       const [raced] = await database
@@ -579,11 +592,16 @@ export async function updateOwnSubmission(
   if (current.status !== "active" || isPublished(current.decisionStatus)) {
     return { ok: false, error: "submission_closed" };
   }
+  const proposalToValidate = {
+    ...input,
+    ownerUserId,
+    clientDraftId: submissionId,
+  };
   const validated = await validateProposal(
     database,
     current.slug,
     current.cfpId,
-    { ...input, ownerUserId, clientDraftId: submissionId },
+    proposalToValidate,
   );
   if (!validated.ok) return validated;
   const staleFiles = await listProposalWriteFiles(
@@ -642,7 +660,7 @@ export async function updateOwnSubmission(
                   and(
                     eq(cfps.id, current.cfpId),
                     eq(cfps.status, "open"),
-                    eq(cfps.updatedAt, validated.revision),
+                    eq(cfps.formRevision, validated.formRevision),
                     sql`julianday(${cfps.deadline}) > julianday('now')`,
                   ),
                 ),
@@ -698,14 +716,19 @@ export async function updateOwnSubmission(
         ownerUserId,
         submissionId,
       );
-      if (
-        latest?.status === "active" &&
-        !isPublished(latest.decisionStatus) &&
-        latest.revision !== input.expectedRevision
-      ) {
+      if (latest?.status !== "active" || isPublished(latest.decisionStatus)) {
+        return { ok: false, error: "submission_closed" };
+      }
+      if (latest.revision !== input.expectedRevision) {
         return { ok: false, error: "submission_changed" };
       }
-      return { ok: false, error: "submission_closed" };
+      const revalidated = await validateProposal(
+        database,
+        current.slug,
+        current.cfpId,
+        proposalToValidate,
+      );
+      return revalidated.ok ? { ok: false, error: "cfp_changed" } : revalidated;
     }
     return { ok: false, error: "persistence_failed" };
   }
@@ -855,7 +878,8 @@ async function validateProposal(
       ok: true;
       eventId: string;
       eventName: string;
-      revision: Date;
+      cfpUpdatedAt: Date;
+      formRevision: number;
       answers: Record<string, string>;
       attachments: Array<{
         fieldKey: string;
@@ -873,6 +897,7 @@ async function validateProposal(
       formatsJson: cfps.formatsJson,
       customFieldsJson: cfps.customFieldsJson,
       updatedAt: cfps.updatedAt,
+      formRevision: cfps.formRevision,
       trackId: tracks.id,
     })
     .from(cfps)
@@ -892,6 +917,12 @@ async function validateProposal(
   if (!definition) return { ok: false, error: "cfp_unavailable" };
   if (new Date(definition.deadline) <= new Date()) {
     return { ok: false, error: "deadline_passed" };
+  }
+  if (
+    input.formRevision !== undefined &&
+    input.formRevision !== definition.formRevision
+  ) {
+    return { ok: false, error: "cfp_changed" };
   }
   if (!definition.trackId) return { ok: false, error: "invalid_track" };
 
@@ -943,7 +974,8 @@ async function validateProposal(
     ok: true,
     eventId: definition.eventId,
     eventName: definition.eventName,
-    revision: definition.updatedAt,
+    cfpUpdatedAt: definition.updatedAt,
+    formRevision: definition.formRevision,
     attachments: attachments.filter(({ fieldKey }) =>
       visibleKeys.has(fieldKey),
     ),

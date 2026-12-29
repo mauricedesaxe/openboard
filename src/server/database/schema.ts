@@ -308,6 +308,8 @@ export const cfps = sqliteTable(
     status: text("status", { enum: ["draft", "open"] }).notNull(),
     formatsJson: text("formats_json").notNull(),
     customFieldsJson: text("custom_fields_json").notNull(),
+    revision: integer("revision").notNull().default(1),
+    formRevision: integer("form_revision").notNull().default(1),
     structureLockedAt: integer("structure_locked_at", {
       mode: "timestamp_ms",
     }),
@@ -336,6 +338,7 @@ export const submissions = sqliteTable(
       .notNull()
       .references(() => cfps.id, { onDelete: "cascade" }),
     cfpRevision: integer("cfp_revision", { mode: "timestamp_ms" }).notNull(),
+    formRevision: integer("form_revision"),
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => user.id),

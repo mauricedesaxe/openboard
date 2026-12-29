@@ -1,11 +1,6 @@
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { requestSignInCode } from "./support";
+import { createEvent, mutate, requestSignInCode } from "./support";
 
 test("refreshes the public CFP after its definition changes", async ({
   page,
@@ -218,7 +213,9 @@ test("saves unrelated changes after a stored CFP deadline passes", async ({
   await expect(page.getByText("CFP saved", { exact: true })).toBeVisible();
 });
 
-test("rejects a stale CFP form after its setup refreshes", async ({ page }) => {
+test("keeps both versions of a stale CFP form until one is chosen", async ({
+  page,
+}) => {
   const suffix = `${Date.now()}`;
   const slug = `browser-stale-cfp-${suffix}`;
   await page.goto("/");
@@ -272,9 +269,31 @@ test("rejects a stale CFP form after its setup refreshes", async ({ page }) => {
   });
 
   await openCfp.getByRole("button", { name: "Save form" }).click();
+  const conflict = openCfp.getByRole("alert").filter({
+    hasText: "This CFP changed while you were editing. Nothing was saved.",
+  });
+  await expect(conflict).toBeVisible();
+  const name = conflict.getByRole("group", { name: /^CFP name/ });
+  const deadline = conflict.getByRole("group", { name: /^Deadline/ });
+  await expect(name).toContainText("Stale CFP");
+  await expect(name).toContainText("Updated elsewhere");
+
+  await openCfp.getByRole("button", { name: "Save form" }).click();
   await expect(
-    page.getByText("This call for proposals changed. Reload it before saving."),
+    openCfp.getByText("CFP name: choose which version to keep before saving."),
   ).toBeVisible();
+  await name.getByRole("radio", { name: /^Keep yours/ }).check();
+  await deadline.getByRole("radio", { name: /^Use theirs/ }).check();
+  await openCfp.getByRole("button", { name: "Save form" }).click();
+  await expect(page.getByText("CFP saved", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(openCfp.getByRole("textbox", { name: "CFP name" })).toHaveValue(
+    "Stale CFP",
+  );
+  await expect(openCfp.getByLabel("Deadline")).toHaveValue(
+    eventLocalDateTime(new Date(initialDeadline.getTime() + 2 * 60 * 60_000)),
+  );
 });
 
 test("refreshes the public CFP after its tracks change", async ({ page }) => {
@@ -410,19 +429,6 @@ async function signIn(page: Page, email: string) {
   ]);
 }
 
-async function createEvent(page: Page, slug: string) {
-  const response = await page.request.post("/api/trpc/events.create", {
-    data: {
-      name: "Browser CFP Input Conference",
-      slug,
-      startsOn: "2028-08-10",
-      endsOn: "2028-08-12",
-      timezone: "Europe/Berlin",
-    },
-  });
-  expect(response.ok()).toBe(true);
-}
-
 function eventLocalDateTime(date: Date): string {
   const values = Object.fromEntries(
     new Intl.DateTimeFormat("en-CA", {
@@ -438,22 +444,4 @@ function eventLocalDateTime(date: Date): string {
       .map((part) => [part.type, part.value]),
   );
   return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;
-}
-
-async function mutate(
-  request: APIRequestContext,
-  path: string,
-  input: unknown,
-): Promise<Record<string, unknown>> {
-  const response = await request.post(`/api/trpc/${path}`, { data: input });
-  const body = (await response.json()) as {
-    result?: { data: Record<string, unknown> };
-    error?: { message?: string };
-  };
-  if (!response.ok() || !body.result) {
-    throw new Error(
-      `${path} failed with ${response.status()}: ${body.error?.message ?? "unknown error"}`,
-    );
-  }
-  return body.result.data;
 }
