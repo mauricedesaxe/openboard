@@ -22,6 +22,7 @@ import type { CommunicationPurpose } from "../../shared/communications";
 import { resolveEventLocalDateTime } from "../../shared/date-time";
 import type { UserId } from "../../shared/events";
 import { renderTemplate } from "../communications/repository";
+import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
 import {
   agendaDeliveryWork,
@@ -46,23 +47,6 @@ import {
   reportOperationalFailure,
 } from "../observability";
 import { speakerHeadshotUrl } from "../speaker-profiles/repository";
-
-/** Keep generated inserts below D1's 100-variable statement limit. */
-const agendaPublicationBindingBudget = 80;
-const publishedItemBindingsPerRow = 19;
-const publishedSpeakerBindingsPerRow = 8;
-const calendarChangeBindingsPerRow = 7;
-const publishedItemInsertSize = Math.floor(
-  agendaPublicationBindingBudget / publishedItemBindingsPerRow,
-);
-const publishedSpeakerInsertSize = Math.floor(
-  agendaPublicationBindingBudget / publishedSpeakerBindingsPerRow,
-);
-const calendarChangeInsertSize = Math.floor(
-  agendaPublicationBindingBudget / calendarChangeBindingsPerRow,
-);
-/** Five recipients per insert stays below both D1 statement and batch limits. */
-const calendarDeliveryInsertSize = 5;
 
 export type AgendaWriteError =
   | "agenda_changed"
@@ -528,12 +512,11 @@ export async function publishAgenda(
             sequence: agendaDeliveryWork.calendarSequence,
           })
           .from(agendaDeliveryWork)
-          .where(
-            inArray(
-              agendaDeliveryWork.agendaItemId,
-              previousStates.map((state) => state.agendaItemId),
-            ),
-          );
+          .innerJoin(
+            agendaItems,
+            eq(agendaItems.id, agendaDeliveryWork.agendaItemId),
+          )
+          .where(eq(agendaItems.agendaId, event.agendaId));
   const publicationId = crypto.randomUUID();
   const revision = (publicationStateRows[0]?.revision ?? 0) + 1;
   const now = new Date();
@@ -703,15 +686,13 @@ export async function publishAgenda(
       position: speaker.position,
     })),
   );
-  const snapshotStatements = chunks(
-    snapshotValues,
-    publishedItemInsertSize,
-  ).map((values) => database.insert(publishedAgendaItems).values(values));
-  const speakerStatements = chunks(
-    speakerValues,
-    publishedSpeakerInsertSize,
-  ).map((values) => database.insert(publishedAgendaSpeakers).values(values));
-  const calendarStateStatements = chunks(
+  const snapshotStatements = boundedStatements(snapshotValues, (values) =>
+    database.insert(publishedAgendaItems).values(values),
+  );
+  const speakerStatements = boundedStatements(speakerValues, (values) =>
+    database.insert(publishedAgendaSpeakers).values(values),
+  );
+  const calendarStateStatements = boundedStatements(
     calendarChanges.map((change) => ({
       agendaItemId: change.snapshot.agendaItemId,
       uid: change.uid,
@@ -721,21 +702,20 @@ export async function publishAgenda(
       publicationId,
       updatedAt: now,
     })),
-    calendarChangeInsertSize,
-  ).map((values) =>
-    database
-      .insert(calendarSyncStates)
-      .values(values)
-      .onConflictDoUpdate({
-        target: calendarSyncStates.agendaItemId,
-        set: {
-          sequence: sql`excluded.sequence`,
-          canceled: sql`excluded.canceled`,
-          fingerprint: sql`excluded.fingerprint`,
-          publicationId: sql`excluded.publication_id`,
-          updatedAt: sql`excluded.updated_at`,
-        },
-      }),
+    (values) =>
+      database
+        .insert(calendarSyncStates)
+        .values(values)
+        .onConflictDoUpdate({
+          target: calendarSyncStates.agendaItemId,
+          set: {
+            sequence: sql`excluded.sequence`,
+            canceled: sql`excluded.canceled`,
+            fingerprint: sql`excluded.fingerprint`,
+            publicationId: sql`excluded.publication_id`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        }),
   );
   const deliveryValues = calendarChanges.flatMap((change) =>
     calendarDeliveryRecipients(
@@ -772,10 +752,9 @@ export async function publishAgenda(
       };
     }),
   );
-  const deliveryStatements = chunks(
-    deliveryValues,
-    calendarDeliveryInsertSize,
-  ).map((values) => database.insert(agendaDeliveryWork).values(values));
+  const deliveryStatements = boundedStatements(deliveryValues, (values) =>
+    database.insert(agendaDeliveryWork).values(values),
+  );
   const finalizationStatement = database
     .update(agendaPublications)
     .set({ finalized: true })
@@ -1263,12 +1242,4 @@ function agendaItemPersistenceError(error: unknown): AgendaWriteError {
     return "invalid_agenda_item";
   }
   return "persistence_failed";
-}
-
-function chunks<T>(values: T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let index = 0; index < values.length; index += size) {
-    result.push(values.slice(index, index + size));
-  }
-  return result;
 }
