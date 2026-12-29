@@ -16,6 +16,12 @@ import type {
 } from "./proposal-file-store";
 import { withoutKey } from "./without-key";
 
+type ChangeChoice = (
+  fieldKey: string,
+  update: (current: FileChoice | undefined) => FileChoice | undefined,
+) => void;
+type HeldFiles = Record<string, LocalProposalFile>;
+
 export type FileActivity = "checking" | "save-failed" | "remove-failed";
 
 /**
@@ -24,15 +30,14 @@ export type FileActivity = "checking" | "save-failed" | "remove-failed";
  */
 export function useProposalFiles({
   changeChoice,
+  initialFiles = {},
   store,
 }: {
-  changeChoice: (
-    fieldKey: string,
-    update: (current: FileChoice | undefined) => FileChoice | undefined,
-  ) => void;
+  changeChoice: ChangeChoice;
+  initialFiles?: HeldFiles;
   store?: ProposalFileStore;
 }) {
-  const [files, setFiles] = useState<Record<string, LocalProposalFile>>({});
+  const { changeFiles, files, latestFiles } = useHeldFiles(initialFiles);
   const { activity, attempt, begin, clearActivity, mark } = useFileActivity();
 
   async function saveCopy(
@@ -62,13 +67,14 @@ export function useProposalFiles({
       mark(field.key, undefined);
       return;
     }
-    setFiles((current) => ({ ...current, [field.key]: result.value }));
+    changeFiles((current) => ({ ...current, [field.key]: result.value }));
     changeChoice(field.key, () => confirmFile(result.value));
-    await saveCopy(field.key, result.value, isLatest);
+    const kept = latestFiles.current[field.key] ?? result.value;
+    await saveCopy(field.key, kept, isLatest);
   }
 
   async function retrySave(fieldKey: string) {
-    const file = files[fieldKey];
+    const file = latestFiles.current[fieldKey];
     if (file) await saveCopy(fieldKey, file, begin(fieldKey));
   }
 
@@ -81,7 +87,7 @@ export function useProposalFiles({
   async function remove(fieldKey: string) {
     const isLatest = begin(fieldKey);
     changeChoice(fieldKey, () => undefined);
-    setFiles((current) => withoutKey(current, fieldKey));
+    changeFiles((current) => withoutKey(current, fieldKey));
     mark(fieldKey, undefined);
     if (!store) return;
     await attempt(fieldKey, isLatest, "remove-failed", () =>
@@ -91,7 +97,7 @@ export function useProposalFiles({
 
   function reset() {
     clearActivity();
-    setFiles({});
+    changeFiles(() => ({}));
   }
 
   return {
@@ -103,9 +109,23 @@ export function useProposalFiles({
     keepPrevious,
     remove,
     flagUnsaved: (fieldKey: string) => mark(fieldKey, "save-failed"),
-    restore: setFiles,
+    currentFiles: () => latestFiles.current,
+    replaceAll: (next: HeldFiles) => changeFiles(() => next),
     reset,
   };
+}
+
+function useHeldFiles(initialFiles: HeldFiles) {
+  const [files, setFiles] = useState(initialFiles);
+  // A change of choice can rename every file before the next render.
+  const latestFiles = useRef(initialFiles);
+
+  function changeFiles(change: (current: HeldFiles) => HeldFiles) {
+    latestFiles.current = change(latestFiles.current);
+    setFiles(latestFiles.current);
+  }
+
+  return { changeFiles, files, latestFiles };
 }
 
 function useFileActivity() {

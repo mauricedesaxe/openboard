@@ -11,6 +11,9 @@ const worker = exports as unknown as {
   default: { fetch(request: Request): Promise<Response> };
 };
 
+const userIdByCookie = new Map<string, string>();
+const draftWriteProcedures = ["submissions.submit", "submissions.uploadFile"];
+
 const trpcResponseSchema = z.union([
   z.object({ result: z.object({ data: z.unknown() }) }),
   z
@@ -86,7 +89,9 @@ export async function signIn(
   });
   expect(reusedCode.status).toBe(400);
 
-  return { cookie, userId: user?.id ?? "" };
+  const userId = user?.id ?? "";
+  userIdByCookie.set(cookie, userId);
+  return { cookie, userId };
 }
 
 function testIpAddress(email: string): string {
@@ -118,7 +123,17 @@ export async function callTrpc(
     path,
     type === "query"
       ? { method: "GET", headers }
-      : { method: "POST", headers, body: JSON.stringify(input) },
+      : {
+          method: "POST",
+          headers,
+          body: JSON.stringify(
+            cookie &&
+              draftWriteProcedures.includes(procedure) &&
+              typeof input === "object"
+              ? { draftOwnerUserId: userIdByCookie.get(cookie), ...input }
+              : input,
+          ),
+        },
   );
 
   return {

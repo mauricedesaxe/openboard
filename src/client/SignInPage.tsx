@@ -13,6 +13,12 @@ import {
 } from "./code-request";
 import { useIdentity, useIdentityNavigate } from "./identity";
 import type { SessionUser } from "./identity-scope";
+import { browserDraftStores, type ProposalArrival } from "./proposal-arrival";
+import {
+  cancelProposalReturn,
+  confirmProposalReturn,
+  findProposalReturn,
+} from "./proposal-drafts";
 import { useSecondsUntil } from "./retry-wait";
 import {
   attemptAuthentication,
@@ -52,6 +58,8 @@ export function LeaveForSignIn() {
 export function SignInRoute({ user }: { user: SessionUser | null }) {
   const [searchParams] = useSearchParams();
   if (!user) return <SignInPage />;
+  const returnId = searchParams.get("proposal");
+  const verified = findProposalReturn(browserDraftStores(), returnId)?.verified;
   return (
     <Navigate
       to={returnAfterSignIn(
@@ -60,11 +68,15 @@ export function SignInRoute({ user }: { user: SessionUser | null }) {
         user.id,
       )}
       replace
+      state={verified ? ({ returnId } satisfies ProposalArrival) : undefined}
     />
   );
 }
 
-function useCodeVerification(returnTo: string) {
+function useCodeVerification(
+  returnTo: string,
+  onAccepted: (user: SessionUser) => void,
+) {
   const { confirmSignedIn } = useIdentity();
   const [code, setCode] = useState("");
   const [failure, setFailure] = useState<SignInFailure>();
@@ -77,9 +89,10 @@ function useCodeVerification(returnTo: string) {
     setVerifying(false);
   }
 
-  function finishSignIn() {
+  function finishSignIn(user: SessionUser) {
     if (codeAccepted.current) return;
     codeAccepted.current = true;
+    onAccepted(user);
     markBrowserSignInCompleted();
     window.sessionStorage.removeItem(pendingSignInKey(returnTo));
   }
@@ -88,9 +101,13 @@ function useCodeVerification(returnTo: string) {
     setVerifying(true);
     setFailure(undefined);
     if (!codeAccepted.current) {
-      const result = await attemptAuthentication(() =>
-        authClient.signIn.emailOtp({ email, otp: code }),
-      );
+      const result = await attemptAuthentication(async () => {
+        const reply = await authClient.signIn.emailOtp({ email, otp: code });
+        // The auth client reads the session again by itself after this reply,
+        // and the signed-in app then replaces the page.
+        if (reply.data) finishSignIn(reply.data.user);
+        return reply;
+      });
       if (!result.ok) {
         // A lost reply may still have signed this browser in.
         if (
@@ -106,7 +123,6 @@ function useCodeVerification(returnTo: string) {
         fail(refused);
         return;
       }
-      finishSignIn();
     }
     // The page stays busy until the signed-in app replaces it.
     if (await confirmSignedIn(email, finishSignIn)) return;
@@ -134,27 +150,60 @@ function useCodeVerification(returnTo: string) {
   };
 }
 
-function signInLabels(returnTo: string): { purpose: string; submit: string } {
+function signInLabels(
+  returnTo: string,
+  submitsProposal = false,
+): { purpose: string; submit: string } {
   if (/^\/(speaker-)?invitations\//.test(returnTo)) {
     return { purpose: "Invitation access", submit: "Continue to invitation" };
   }
   if (/^\/events\/[^/]+\/cfp$/.test(returnTo)) {
-    return { purpose: "Proposal access", submit: "Return to proposal" };
+    return {
+      purpose: "Proposal access",
+      submit: submitsProposal
+        ? "Verify and submit proposal"
+        : "Return to proposal",
+    };
   }
   return { purpose: "Sign in", submit: "Open my board" };
+}
+
+/** A proposal waiting for this code names its own address and draft. */
+function useProposalReturn(returnTo: string) {
+  const [searchParams] = useSearchParams();
+  const navigate = useIdentityNavigate();
+  const returnId = searchParams.get("proposal");
+  const [waiting] = useState(() =>
+    findProposalReturn(browserDraftStores(), returnId),
+  );
+  return {
+    confirm: (user: SessionUser) =>
+      confirmProposalReturn(browserDraftStores(), returnId, user),
+    leave: (draftId: string) => {
+      cancelProposalReturn(browserDraftStores());
+      navigate(returnTo, {
+        replace: true,
+        state: { draftId } satisfies ProposalArrival,
+      });
+    },
+    waiting,
+  };
 }
 
 function SignInPage() {
   const [searchParams] = useSearchParams();
   const returnTo = safeReturnTo(searchParams.get("returnTo"));
-  const labels = signInLabels(returnTo);
+  const proposal = useProposalReturn(returnTo);
+  const labels = signInLabels(returnTo, proposal.waiting?.unchanged);
   const [privatePageWaits] = useState(() =>
     sessionEndedUnexpectedly(window.sessionStorage),
   );
   // An address with its own return, such as an invitation, wins over that page.
   const sessionEnded = privatePageWaits && !searchParams.has("returnTo");
-  const [pendingEmail] = useState(() =>
-    window.sessionStorage.getItem(pendingSignInKey(returnTo)),
+  const [pendingEmail] = useState(
+    () =>
+      proposal.waiting?.email ??
+      window.sessionStorage.getItem(pendingSignInKey(returnTo)),
   );
   const [email, setEmail] = useState(
     pendingEmail ?? searchParams.get("email") ?? "",
@@ -163,8 +212,8 @@ function SignInPage() {
     pendingEmail ? "code" : "email",
   );
   const [devCode, setDevCode] = useState<string>();
-  const request = useCodeRequest(returnTo);
-  const verification = useCodeVerification(returnTo);
+  const request = useCodeRequest(proposal.waiting ? undefined : returnTo);
+  const verification = useCodeVerification(returnTo, proposal.confirm);
 
   useEffect(() => {
     if (!pendingEmail || !import.meta.env.DEV) return;
@@ -182,6 +231,7 @@ function SignInPage() {
   }
 
   function useAnotherEmail() {
+    if (proposal.waiting) return proposal.leave(proposal.waiting.draftId);
     verification.restart({ keepWait: false });
     request.clearFailure();
     setStep("email");
@@ -191,27 +241,7 @@ function SignInPage() {
 
   return (
     <main className="signin-page">
-      <section className="signin-intro">
-        <div className="eyebrow">Program operations, one connected board</div>
-        <h1>
-          Build the event.
-          <br />
-          Keep the thread.
-        </h1>
-        <p>
-          Move from proposals to a published agenda without losing the people,
-          decisions, or details between them.
-        </p>
-        <div className="route-line" aria-hidden="true">
-          <span>CFP</span>
-          <i />
-          <span>Review</span>
-          <i />
-          <span>Agenda</span>
-          <i />
-          <span>Ready</span>
-        </div>
-      </section>
+      <SignInIntro />
       <section className="signin-panel">
         <div className="panel-number">01</div>
         <div>
@@ -224,6 +254,13 @@ function SignInPage() {
               ? "We’ll send a short-lived code. No password to remember."
               : `Enter the six-digit code sent to ${email}.`}
           </p>
+          {proposal.waiting && (
+            <p className="muted">
+              {proposal.waiting.unchanged
+                ? "The code signs you in and submits your proposal. This address will own it."
+                : "You changed the proposal after asking for this code. The code signs you in, then you can check the proposal before submitting it."}
+            </p>
+          )}
           {sessionEnded && (
             <p className="invite-notice invite-notice-warning" role="status">
               Your session ended. Sign in with the same email to go back to
@@ -247,6 +284,9 @@ function SignInPage() {
             onResend={() => void sendCode()}
             onSubmit={() => void verification.verify(email)}
             onUseAnotherEmail={useAnotherEmail}
+            otherEmailLabel={
+              proposal.waiting ? "Change email" : "Use another email"
+            }
             request={request}
             submitLabel={labels.submit}
             verification={verification}
@@ -268,6 +308,32 @@ function SignInPage() {
         )}
       </section>
     </main>
+  );
+}
+
+function SignInIntro() {
+  return (
+    <section className="signin-intro">
+      <div className="eyebrow">Program operations, one connected board</div>
+      <h1>
+        Build the event.
+        <br />
+        Keep the thread.
+      </h1>
+      <p>
+        Move from proposals to a published agenda without losing the people,
+        decisions, or details between them.
+      </p>
+      <div className="route-line" aria-hidden="true">
+        <span>CFP</span>
+        <i />
+        <span>Review</span>
+        <i />
+        <span>Agenda</span>
+        <i />
+        <span>Ready</span>
+      </div>
+    </section>
   );
 }
 
@@ -317,6 +383,7 @@ function SignInCodeForm({
   onResend,
   onSubmit,
   onUseAnotherEmail,
+  otherEmailLabel,
   request,
   submitLabel,
   verification,
@@ -325,6 +392,7 @@ function SignInCodeForm({
   onResend: () => void;
   onSubmit: () => void;
   onUseAnotherEmail: () => void;
+  otherEmailLabel: string;
   request: CodeRequest;
   submitLabel: string;
   verification: ReturnType<typeof useCodeVerification>;
@@ -377,7 +445,7 @@ function SignInCodeForm({
           onClick={onUseAnotherEmail}
           type="button"
         >
-          Use another email
+          {otherEmailLabel}
         </button>
       </div>
     </form>

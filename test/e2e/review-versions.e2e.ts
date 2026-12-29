@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { cfpSchema } from "../../src/shared/cfps";
 
-import { mutate, reviewVersions, signIn } from "./support";
+import { mutate, reviewVersions, signIn, signedInUserId } from "./support";
 
 const idSchema = z.object({ id: z.string() });
 
@@ -54,6 +54,7 @@ test("shows what changed before a review, outcome or reopening is committed", as
   });
 
   const submitterPage = await openSeparateBrowser(page, submitterEmail);
+  const draftOwnerUserId = await signedInUserId(submitterPage.request);
   const submit = (title: string) =>
     mutate(
       submitterPage.request,
@@ -62,6 +63,7 @@ test("shows what changed before a review, outcome or reopening is committed", as
         slug,
         cfpId: cfp.id,
         clientDraftId: crypto.randomUUID(),
+        draftOwnerUserId,
         title,
         abstract: `${title}, told by the people who do it.`,
         format: "Talk",

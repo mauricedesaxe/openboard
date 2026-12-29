@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { createEvent, mutate, requestSignInCode } from "./support";
+import {
+  createEvent,
+  mutate,
+  requestSignInCode,
+  signedInUserId,
+} from "./support";
 
 test("refreshes the public CFP after its definition changes", async ({
   page,
@@ -406,6 +411,7 @@ test("locks track structure after the first submission", async ({ page }) => {
     slug,
     cfpId: cfp.id,
     clientDraftId: crypto.randomUUID(),
+    draftOwnerUserId: await signedInUserId(page.request),
     title: "A locked structure",
     abstract: "This proposal locks the event track structure for organizers.",
     format: "Talk",

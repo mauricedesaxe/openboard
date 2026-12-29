@@ -28,8 +28,11 @@ import {
 import {
   initialIdentityScope,
   nextIdentityScope,
+  type SessionUser,
   type SettledUser,
 } from "./identity-scope";
+import { browserDraftStores } from "./proposal-arrival";
+import { secureTabForUser } from "./proposal-drafts";
 import { attemptAuthentication } from "./sign-in-failure";
 import { forgetOthersReturn } from "./sign-in-return";
 import { TRPCProvider } from "./trpc";
@@ -61,6 +64,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     if (!userId) return;
     forgetOthersReturn(window.sessionStorage, userId);
     forgetPendingSignIns(window.sessionStorage);
+    secureTabForUser(browserDraftStores(), userId);
   }, [userId]);
 
   const { refetch } = session;
@@ -125,11 +129,11 @@ function useConfirmSignedIn(
       // Another person's session may still be live in this browser.
       if (
         session.status !== "signed-in" ||
-        session.email !== email.trim().toLowerCase()
+        session.user.email !== email.trim().toLowerCase()
       ) {
         return false;
       }
-      onConfirmed();
+      onConfirmed(session.user);
       await refetch();
       // refetch reports failure only through the store.
       const state: unknown = authClient.$store.atoms.session?.get();
@@ -207,7 +211,7 @@ function createPrivateScope(onSessionRejected: () => void) {
 }
 
 type SessionReading =
-  | { status: "signed-in"; email: string }
+  | { status: "signed-in"; user: SessionUser }
   | { status: "signed-out" }
   | { status: "unknown" };
 
@@ -216,7 +220,7 @@ async function readSession(): Promise<SessionReading> {
     const { data, error } = await authClient.getSession();
     if (error) return { status: "unknown" };
     return data
-      ? { status: "signed-in", email: data.user.email }
+      ? { status: "signed-in", user: data.user }
       : { status: "signed-out" };
   } catch {
     return { status: "unknown" };
