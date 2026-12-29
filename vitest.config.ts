@@ -45,6 +45,12 @@ export default defineConfig(async () => {
   const eventOwnerRolesMigration = migrations.filter(
     ({ name }) => name === "0040_backfill_event_owner_roles.sql",
   );
+  const reviewVersionsBaseMigrations = migrations.filter(
+    ({ name }) => name < "0047_review_versions.sql",
+  );
+  const reviewVersionsMigration = migrations.filter(
+    ({ name }) => name === "0047_review_versions.sql",
+  );
 
   return {
     plugins: [
@@ -61,6 +67,8 @@ export default defineConfig(async () => {
             CFP_REVISIONS_BASE_MIGRATIONS: cfpRevisionsBaseMigrations,
             CFP_REVISIONS_MIGRATION: cfpRevisionsMigration,
             EVENT_OWNER_ROLES_MIGRATION: eventOwnerRolesMigration,
+            REVIEW_VERSIONS_BASE_MIGRATIONS: reviewVersionsBaseMigrations,
+            REVIEW_VERSIONS_MIGRATION: reviewVersionsMigration,
             REPLACEMENT_GUARD_MIGRATION: replacementGuardMigration,
             SUBMISSION_REVISION_MIGRATION: submissionRevisionMigration,
             TEMPLATED_COMMUNICATIONS_MIGRATION:

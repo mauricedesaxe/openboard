@@ -85,8 +85,16 @@ import { FormChangedNotice } from "./FormChangedNotice";
 import { FullPageStatus } from "./FullPageStatus";
 import { MutationStatus } from "./MutationStatus";
 import { ProblemReportAction } from "./ProblemReportAction";
+import { ReviewAssignmentCard } from "./ReviewAssignmentCard";
+import {
+  AssignmentList,
+  PublicationSelection,
+  ReviewerOptions,
+} from "./ReviewControls";
+import { ReviewMetrics, SavedReviews } from "./SavedReviews";
 import { SignInFailureNotice } from "./SignInFailureNotice";
 import { LeaveForSignIn, SignInRoute } from "./SignInPage";
+import { SubmissionFileLinks } from "./SubmissionFileLinks";
 import { TeamMemberRow } from "./TeamMemberRow";
 import { TimezoneField } from "./TimezoneField";
 import {
@@ -115,7 +123,19 @@ import {
 import { useIdentity, useIdentityNavigate, useSignOut } from "./identity";
 import type { SessionUser } from "./identity-scope";
 import { useMutationStatuses } from "./mutation-feedback";
+import { pluralize } from "./pluralize";
 import { answersForm, draftForForm } from "./proposal-form-changes";
+import {
+  OutcomeNote,
+  type QueueableStatus,
+  ReopenRoundDialog,
+  RevokeAssignmentDialog,
+  RevokeRoleDialog,
+  type ReopenPreview,
+  type RevokeAssignmentPreview,
+  type RevokeRolePreview,
+} from "./review-impact";
+import { selectionVersion } from "./review-versions";
 import { forgetPrivateReturn, ownHistoryEntry } from "./sign-in-return";
 import { useTRPC, useTRPCClient } from "./trpc";
 import { useCfpEditConflict } from "./use-cfp-edit-conflict";
@@ -130,10 +150,6 @@ const PublicAgendaPage = lazy(() =>
     default: module.PublicAgendaPage,
   })),
 );
-
-function pluralize(count: number, singular: string) {
-  return count === 1 ? singular : `${singular}s`;
-}
 
 export function App() {
   const location = useLocation();
@@ -2541,7 +2557,6 @@ function formatAcceptedTypes(acceptedTypes: string[]) {
 
 type ReviewPageMode = "overview" | "assignments" | "decisions" | "my-reviews";
 type ReviewSort = "original" | "average-desc" | "average-asc";
-type ReviewRoundState = "draft" | "open" | "closed" | "published-lock";
 
 function ReviewPage() {
   const { slug = "" } = useParams();
@@ -2719,6 +2734,21 @@ function ReviewLocalNavigation({
   );
 }
 
+function sortByAverage<Reviewed extends { review: { average: number | null } }>(
+  submissions: Reviewed[],
+  order: ReviewSort,
+): Reviewed[] {
+  if (order === "original") return submissions;
+  const direction = order === "average-asc" ? 1 : -1;
+  return submissions.toSorted((left, right) => {
+    const leftAverage = left.review.average;
+    const rightAverage = right.review.average;
+    if (leftAverage === null) return rightAverage === null ? 0 : 1;
+    if (rightAverage === null) return -1;
+    return (leftAverage - rightAverage) * direction;
+  });
+}
+
 function OrganizerReviewBoard({
   mode,
   permissions,
@@ -2742,29 +2772,34 @@ function OrganizerReviewBoard({
       trpc.reviews.mine.queryFilter({ slug }),
     );
   };
+  // A refused write means this page showed something that has since changed.
+  const refreshAlways = { onSuccess: refresh, onError: refresh };
   const openRound = useMutation(
-    trpc.reviews.openRound.mutationOptions({ onSuccess: refresh }),
+    trpc.reviews.openRound.mutationOptions(refreshAlways),
   );
   const closeRound = useMutation(
-    trpc.reviews.closeRound.mutationOptions({ onSuccess: refresh }),
+    trpc.reviews.closeRound.mutationOptions(refreshAlways),
   );
   const reopenRound = useMutation(
-    trpc.reviews.reopenRound.mutationOptions({ onSuccess: refresh }),
+    trpc.reviews.reopenRound.mutationOptions(refreshAlways),
   );
   const assign = useMutation(
-    trpc.reviews.assign.mutationOptions({ onSuccess: refresh }),
+    trpc.reviews.assign.mutationOptions(refreshAlways),
   );
   const revoke = useMutation(
-    trpc.reviews.revokeAssignment.mutationOptions({ onSuccess: refresh }),
+    trpc.reviews.revokeAssignment.mutationOptions(refreshAlways),
   );
   const queue = useMutation(
-    trpc.decisions.queue.mutationOptions({ onSuccess: refresh }),
+    trpc.decisions.queue.mutationOptions(refreshAlways),
   );
   const [selectedForPublication, setSelectedForPublication] = useState<
-    Record<string, boolean>
+    Record<string, string>
   >({});
+  const [reopenPreview, setReopenPreview] = useState<ReopenPreview>();
+  const [revokePreview, setRevokePreview] = useState<RevokeAssignmentPreview>();
   const publish = useMutation(
     trpc.decisions.publish.mutationOptions({
+      onError: refresh,
       onSuccess: async (_result, input) => {
         trackBrowserEvent("decision_published");
         setSelectedForPublication({});
@@ -2848,7 +2883,9 @@ function OrganizerReviewBoard({
       submission.decision.status === "decline_queued",
   );
   const selectedQueued = queued.filter(
-    (submission) => selectedForPublication[submission.id],
+    (submission) =>
+      !submission.decision.stale &&
+      selectedForPublication[submission.id] === selectionVersion(submission),
   );
   const hasMissingReviews = board.data.submissions.some(
     (submission) =>
@@ -2856,34 +2893,47 @@ function OrganizerReviewBoard({
       submission.review.completed < submission.review.assigned,
   );
   const submissions =
-    mode !== "overview" || reviewSort === "original"
-      ? board.data.submissions
-      : board.data.submissions
-          .map((submission, index) => ({ submission, index }))
-          .toSorted((left, right) => {
-            const leftAverage = left.submission.review.average;
-            const rightAverage = right.submission.review.average;
-            if (leftAverage === null) {
-              return rightAverage === null ? left.index - right.index : 1;
-            }
-            if (rightAverage === null) return -1;
-            const direction = reviewSort === "average-asc" ? 1 : -1;
-            return (
-              (leftAverage - rightAverage) * direction ||
-              left.index - right.index
-            );
-          })
-          .map(({ submission }) => submission);
+    mode === "overview"
+      ? sortByAverage(board.data.submissions, reviewSort)
+      : board.data.submissions;
   const roundState = board.data.round.state;
   const roundIsClosed =
     roundState === "closed" || roundState === "published-lock";
+
+  type BoardSubmission = (typeof submissions)[number];
+
+  function queueOutcome(submission: BoardSubmission, status: QueueableStatus) {
+    queue.mutate({
+      slug,
+      submissionId: submission.id,
+      status,
+      expectedRevision: submission.decision.revision,
+      expectedSubmissionRevision: submission.revision,
+    });
+  }
+
+  function selectForPublication(
+    submission: BoardSubmission,
+    selected: boolean,
+  ) {
+    setSelectedForPublication((current) => {
+      const next = { ...current };
+      if (selected) next[submission.id] = selectionVersion(submission);
+      else delete next[submission.id];
+      return next;
+    });
+  }
 
   function closeWithConfirmation() {
     if (!hasMissingReviews) {
       closeRound.mutate({ slug, allowMissingReviews: false });
       return;
     }
-    if (!window.confirm("Some assignments have no review. Close anyway?"))
+    if (
+      !window.confirm(
+        "Some assignments have no review of the current proposal. Close anyway?",
+      )
+    )
       return;
     closeRound.mutate({ slug, allowMissingReviews: true });
   }
@@ -2957,7 +3007,16 @@ function OrganizerReviewBoard({
               <button
                 className="text-button"
                 disabled={reopenRound.isPending}
-                onClick={() => reopenRound.mutate({ slug })}
+                onClick={() =>
+                  setReopenPreview(
+                    queued.map((submission) => ({
+                      submissionId: submission.id,
+                      title: submission.title,
+                      status: submission.decision.status,
+                      revision: submission.decision.revision,
+                    })),
+                  )
+                }
                 type="button"
               >
                 {reopenRound.isPending ? "Reopening…" : "Reopen round"}
@@ -2966,6 +3025,18 @@ function OrganizerReviewBoard({
           </div>
         )}
       </section>
+      <ReopenRoundDialog
+        onClose={() => setReopenPreview(undefined)}
+        onConfirm={(explainedOutcomes) =>
+          reopenRound.mutate({ slug, explainedOutcomes })
+        }
+        outcomes={reopenPreview}
+      />
+      <RevokeAssignmentDialog
+        assignment={revokePreview}
+        onClose={() => setRevokePreview(undefined)}
+        onConfirm={(revocation) => revoke.mutate({ slug, ...revocation })}
+      />
       <ReviewLocalNavigation permissions={permissions} slug={slug} />
       {mode === "overview" && board.data.submissions.length > 1 && (
         <label className="review-sort">
@@ -3034,42 +3105,17 @@ function OrganizerReviewBoard({
                 <h2>{submission.title}</h2>
                 <p>{submission.abstract}</p>
                 <SubmissionFileLinks files={submission.fileAnswers} />
-                <div className="review-metrics">
-                  <span>
-                    {submission.review.completed}/{submission.review.assigned}{" "}
-                    reviewed
-                  </span>
-                  <span>
-                    Average {submission.review.average?.toFixed(1) ?? "—"}
-                  </span>
-                  <span>{submission.status}</span>
-                </div>
-                {mode === "overview" &&
-                  submission.review.assignments.some(
-                    (assignment) => assignment.score !== null,
-                  ) && (
-                    <div className="saved-reviews">
-                      <div className="eyebrow">Saved reviews</div>
-                      {submission.review.assignments.flatMap((assignment) =>
-                        assignment.score === null ? (
-                          []
-                        ) : (
-                          <blockquote key={assignment.id}>
-                            <div>
-                              <strong>
-                                {assignment.reviewerName ||
-                                  assignment.reviewerEmail}
-                              </strong>
-                              <span>Score {assignment.score}</span>
-                            </div>
-                            <p>
-                              {assignment.comment || "No comment provided."}
-                            </p>
-                          </blockquote>
-                        ),
-                      )}
-                    </div>
-                  )}
+                <ReviewMetrics
+                  published={hasPublishedDecision}
+                  review={submission.review}
+                  status={submission.status}
+                />
+                {mode === "overview" && (
+                  <SavedReviews
+                    published={hasPublishedDecision}
+                    review={submission.review}
+                  />
+                )}
               </div>
               {mode !== "overview" && (
                 <div className="review-controls">
@@ -3091,12 +3137,11 @@ function OrganizerReviewBoard({
                           }
                           id={`decision-${submission.id}`}
                           onChange={(event) =>
-                            queue.mutate({
-                              slug,
-                              submissionId: submission.id,
-                              status: event.target.value as
-                                "pending" | "accept_queued" | "decline_queued",
-                            })
+                            queueOutcome(
+                              submission,
+                              // A published outcome is an option only while the select is disabled.
+                              event.target.value as QueueableStatus,
+                            )
                           }
                           value={submission.decision.status}
                         >
@@ -3112,23 +3157,34 @@ function OrganizerReviewBoard({
                           )}
                         </select>
                       </Field>
+                      <OutcomeNote
+                        cleared={submission.decision.cleared}
+                        onKeep={(status) => queueOutcome(submission, status)}
+                        pending={reviewBoardStatus.isPendingFor(
+                          queue,
+                          "submissionId",
+                          submission.id,
+                        )}
+                        selectionCleared={
+                          submission.id in selectedForPublication &&
+                          selectedForPublication[submission.id] !==
+                            selectionVersion(submission)
+                        }
+                        stale={submission.decision.stale}
+                        status={submission.decision.status}
+                      />
                       {roundIsClosed &&
+                        !submission.decision.stale &&
                         submission.decision.status.endsWith("_queued") && (
-                          <label className="publication-selection">
-                            <input
-                              checked={Boolean(
-                                selectedForPublication[submission.id],
-                              )}
-                              onChange={(event) =>
-                                setSelectedForPublication((current) => ({
-                                  ...current,
-                                  [submission.id]: event.target.checked,
-                                }))
-                              }
-                              type="checkbox"
-                            />
-                            Include in this publication
-                          </label>
+                          <PublicationSelection
+                            checked={
+                              selectedForPublication[submission.id] ===
+                              selectionVersion(submission)
+                            }
+                            onChange={(selected) =>
+                              selectForPublication(submission, selected)
+                            }
+                          />
                         )}
                     </>
                   )}
@@ -3148,13 +3204,10 @@ function OrganizerReviewBoard({
                           value={reviewerBySubmission[submission.id] ?? ""}
                         >
                           <option value="">Choose reviewer</option>
-                          {board.data.reviewers.map((reviewer) => (
-                            <option key={reviewer.id} value={reviewer.id}>
-                              {reviewer.name
-                                ? `${reviewer.name} · ${reviewer.email}`
-                                : reviewer.email}
-                            </option>
-                          ))}
+                          <ReviewerOptions
+                            authorIds={submission.authorReviewerIds}
+                            reviewers={board.data.reviewers}
+                          />
                         </select>
                         <button
                           className="mini-button"
@@ -3189,42 +3242,20 @@ function OrganizerReviewBoard({
                       </div>
                     )}
                   {mode === "assignments" && (
-                    <div className="assignment-list">
-                      {submission.review.assignments.map((assignment) => (
-                        <div className="assignment-row" key={assignment.id}>
-                          <span>
-                            {assignment.reviewerName ||
-                              assignment.reviewerEmail}{" "}
-                            · {assignment.score ?? "not scored"}
-                          </span>
-                          {!roundIsClosed && (
-                            <button
-                              className="text-button"
-                              disabled={reviewBoardStatus.isPendingFor(
-                                revoke,
-                                "assignmentId",
-                                assignment.id,
-                              )}
-                              onClick={() =>
-                                revoke.mutate({
-                                  slug,
-                                  assignmentId: assignment.id,
-                                })
-                              }
-                              type="button"
-                            >
-                              {reviewBoardStatus.isPendingFor(
-                                revoke,
-                                "assignmentId",
-                                assignment.id,
-                              )
-                                ? "Revoking…"
-                                : "Revoke"}
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                    <AssignmentList
+                      assignments={submission.review.assignments}
+                      isRevoking={(assignmentId) =>
+                        reviewBoardStatus.isPendingFor(
+                          revoke,
+                          "assignmentId",
+                          assignmentId,
+                        )
+                      }
+                      locked={roundIsClosed}
+                      onRevoke={setRevokePreview}
+                      published={hasPublishedDecision}
+                      title={submission.title}
+                    />
                   )}
                 </div>
               )}
@@ -3253,6 +3284,7 @@ function OrganizerReviewBoard({
                   expectedStatus: submission.decision.status as
                     "accept_queued" | "decline_queued",
                   expectedRevision: submission.decision.revision,
+                  expectedSubmissionRevision: submission.revision,
                 })),
               })
             }
@@ -3335,182 +3367,12 @@ function ReviewerAssignments({
   );
 }
 
-function ReviewAssignmentCard({
-  assignment,
-  slug,
-}: {
-  assignment: {
-    assignmentId: string;
-    roundState: ReviewRoundState;
-    submission: {
-      id: string;
-      title: string;
-      abstract: string;
-      format: string;
-      track: string;
-      fileAnswers: Array<
-        Pick<StoredFile, "contentType" | "fileName" | "sizeBytes" | "url"> & {
-          id: string;
-          fieldKey: string;
-        }
-      >;
-    };
-    review: { score: number; comment: string | null } | null;
-  };
-  slug: string;
-}) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const [score, setScore] = useState(assignment.review?.score ?? 3);
-  const [comment, setComment] = useState(assignment.review?.comment ?? "");
-  const save = useMutation(
-    trpc.reviews.save.mutationOptions({
-      onSuccess: async () => {
-        if (!assignment.review) trackBrowserEvent("review_completed");
-        await queryClient.invalidateQueries(
-          trpc.reviews.mine.queryFilter({ slug }),
-        );
-        await queryClient.invalidateQueries(
-          trpc.reviews.organizerBoard.queryFilter({ slug }),
-        );
-      },
-    }),
-  );
-  const editable = assignment.roundState === "open";
-  const unavailableMessage =
-    assignment.roundState === "published-lock"
-      ? "Score and comment controls are permanently unavailable because outcomes from this review round are published."
-      : assignment.roundState === "draft"
-        ? "Score and comment controls are unavailable until an organizer opens this review round."
-        : assignment.roundState === "closed"
-          ? "Score and comment controls are unavailable because this review round is closed."
-          : undefined;
-  const unavailableMessageId = `review-unavailable-${assignment.assignmentId}`;
-  const saveMessage = save.isPending
-    ? "Saving review…"
-    : save.isSuccess &&
-        save.variables.score === score &&
-        (save.variables.comment ?? "") === (comment.trim() || "")
-      ? "Review saved"
-      : undefined;
-  const saveErrorMessage =
-    save.error?.data?.code === "CONFLICT"
-      ? save.error.message
-      : "Review could not be saved. Your score and comment are still here. Try again.";
-
-  return (
-    <article className="review-proposal reviewer-card">
-      <div className="review-proposal-copy">
-        <div className="eyebrow">
-          {assignment.submission.track} · {assignment.submission.format}
-        </div>
-        <h2>{assignment.submission.title}</h2>
-        <p>{assignment.submission.abstract}</p>
-        <SubmissionFileLinks files={assignment.submission.fileAnswers} />
-      </div>
-      <form
-        className="review-controls"
-        onSubmit={(event) => {
-          event.preventDefault();
-          save.mutate({
-            assignmentId: assignment.assignmentId,
-            score,
-            comment: comment.trim() || null,
-          });
-        }}
-      >
-        {unavailableMessage && (
-          <p className="review-unavailable" id={unavailableMessageId}>
-            {unavailableMessage}
-          </p>
-        )}
-        <Field label="Score" name={`score-${assignment.assignmentId}`}>
-          <select
-            aria-describedby={
-              unavailableMessage ? unavailableMessageId : undefined
-            }
-            disabled={!editable}
-            id={`score-${assignment.assignmentId}`}
-            onChange={(event) => {
-              if (!save.isPending) save.reset();
-              setScore(Number(event.target.value));
-            }}
-            value={score}
-          >
-            {[1, 2, 3, 4, 5].map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field
-          label="Private reviewer comment"
-          name={`comment-${assignment.assignmentId}`}
-        >
-          <textarea
-            aria-describedby={
-              unavailableMessage ? unavailableMessageId : undefined
-            }
-            disabled={!editable}
-            id={`comment-${assignment.assignmentId}`}
-            maxLength={5000}
-            onChange={(event) => {
-              if (!save.isPending) save.reset();
-              setComment(event.target.value);
-            }}
-            value={comment}
-          />
-        </Field>
-        <button
-          className="primary-button"
-          disabled={!editable || save.isPending}
-          type="submit"
-        >
-          {save.isPending
-            ? "Saving…"
-            : assignment.review
-              ? "Update review"
-              : "Save review"}
-        </button>
-        {save.isError ? (
-          <p className="review-save-status review-save-error" role="alert">
-            {saveErrorMessage}
-          </p>
-        ) : saveMessage ? (
-          <p className="review-save-status" role="status">
-            {saveMessage}
-          </p>
-        ) : null}
-      </form>
-    </article>
-  );
-}
-
-function SubmissionFileLinks({
-  files,
-}: {
-  files: Array<
-    Pick<StoredFile, "fileName" | "url"> & { id: string; fieldKey: string }
-  >;
-}) {
-  if (files.length === 0) return null;
-  return (
-    <div className="submission-files">
-      <div className="eyebrow">Files</div>
-      {files.map((file) => (
-        <a href={file.url} key={file.id}>
-          {file.fileName}
-        </a>
-      ))}
-    </div>
-  );
-}
-
 function EventTeamPanel({ slug }: { slug: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const team = useQuery(trpc.eventTeam.list.queryOptions({ slug }));
+  const refreshTeam = () =>
+    queryClient.invalidateQueries(trpc.eventTeam.list.queryFilter({ slug }));
   const formRef = useRef<HTMLFormElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState("");
@@ -3544,15 +3406,9 @@ function EventTeamPanel({ slug }: { slug: string }) {
   }, [replacement]);
   const invite = useMutation(
     trpc.eventTeam.invite.mutationOptions({
-      onError: async () => {
-        await queryClient.invalidateQueries(
-          trpc.eventTeam.list.queryFilter({ slug }),
-        );
-      },
+      onError: refreshTeam,
       onSuccess: async (result) => {
-        await queryClient.invalidateQueries(
-          trpc.eventTeam.list.queryFilter({ slug }),
-        );
+        await refreshTeam();
         if (result.outcome === "already_pending") {
           setReplacement(undefined);
           setNotice({
@@ -3586,24 +3442,18 @@ function EventTeamPanel({ slug }: { slug: string }) {
       },
     }),
   );
+  const [rolePreview, setRolePreview] = useState<RevokeRolePreview>();
   const revoke = useMutation(
     trpc.eventTeam.revokeRole.mutationOptions({
+      onError: refreshTeam,
       onSuccess: async () => {
-        await queryClient.invalidateQueries(
-          trpc.eventTeam.list.queryFilter({ slug }),
-        );
+        await refreshTeam();
         await queryClient.invalidateQueries(trpc.events.list.queryFilter());
       },
     }),
   );
   const revokeInvitation = useMutation(
-    trpc.eventTeam.revokeInvitation.mutationOptions({
-      onSuccess: async () => {
-        await queryClient.invalidateQueries(
-          trpc.eventTeam.list.queryFilter({ slug }),
-        );
-      },
-    }),
+    trpc.eventTeam.revokeInvitation.mutationOptions({ onSuccess: refreshTeam }),
   );
   const revokeStatus = useMutationStatuses([
     {
@@ -3696,6 +3546,11 @@ function EventTeamPanel({ slug }: { slug: string }) {
 
   return (
     <section className="team-board">
+      <RevokeRoleDialog
+        member={rolePreview}
+        onClose={() => setRolePreview(undefined)}
+        onConfirm={(revocation) => revoke.mutate({ slug, ...revocation })}
+      />
       <div className="team-heading">
         <div>
           <div className="eyebrow">Event team</div>
@@ -3813,7 +3668,11 @@ function EventTeamPanel({ slug }: { slug: string }) {
                     }
                     key={member.userId}
                     member={member}
-                    onRevoke={(roleId) => revoke.mutate({ slug, roleId })}
+                    onRevoke={(roleId) =>
+                      setRolePreview(
+                        team.data.roles.find(({ id }) => id === roleId),
+                      )
+                    }
                   />
                 ),
               )}

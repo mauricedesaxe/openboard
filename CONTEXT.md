@@ -87,13 +87,17 @@ whether reviewing is open or closed.
 
 **Reviewer assignment**:
 The revocable relationship permitting one reviewer to evaluate one submission in one review round.
+A submission's owner and claimed speakers cannot hold or score one for that submission.
 
 **Review**:
 One reviewer's score and optional comment for an assigned submission in one review round.
+It belongs to the submission version it was written for, and only a score for the current version
+counts.
 
 **Decision**:
 The current outcome for one submission: pending, internally queued for acceptance or decline, or
 published as accepted or declined.
+A queued outcome is publishable only while the submission version it was queued for is current.
 
 **Track**:
 The one topic grouping assigned to a submission and inherited by its program item. Agenda placement

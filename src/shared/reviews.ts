@@ -20,11 +20,50 @@ export const queuedDecisionStatusSchema = z.enum([
   "decline_queued",
 ]);
 
+export const NO_SAVED_REVIEW = 0;
+
+const recordRevisionSchema = z.number().int().nonnegative();
+const submissionRevisionSchema = z.number().int().positive();
+
 export const saveReviewSchema = z.object({
   assignmentId: reviewerAssignmentIdSchema,
+  expectedRevision: recordRevisionSchema,
+  expectedSubmissionRevision: submissionRevisionSchema,
   score: reviewScoreSchema,
   comment: z.string().trim().max(5_000).nullable(),
 });
+
+export type SaveReviewInput = z.infer<typeof saveReviewSchema>;
+
+export const queueDecisionSchema = z.object({
+  slug: z.string().min(1),
+  submissionId: submissionIdSchema,
+  status: decisionQueueStatusSchema,
+  expectedRevision: recordRevisionSchema,
+  expectedSubmissionRevision: submissionRevisionSchema,
+});
+
+export type QueueDecisionInput = z.infer<typeof queueDecisionSchema>;
+
+export const reopenReviewRoundSchema = z.object({
+  slug: z.string().min(1),
+  explainedOutcomes: z.array(
+    z.object({
+      submissionId: submissionIdSchema,
+      revision: recordRevisionSchema,
+    }),
+  ),
+});
+
+export type ReopenReviewRoundInput = z.infer<typeof reopenReviewRoundSchema>;
+
+export const revokeAssignmentSchema = z.object({
+  slug: z.string().min(1),
+  assignmentId: reviewerAssignmentIdSchema,
+  expectedRevision: recordRevisionSchema,
+});
+
+export type RevokeAssignmentInput = z.infer<typeof revokeAssignmentSchema>;
 
 export const decisionPublicationSchema = z.object({
   slug: z.string().min(1),
@@ -33,7 +72,8 @@ export const decisionPublicationSchema = z.object({
       z.object({
         submissionId: submissionIdSchema,
         expectedStatus: queuedDecisionStatusSchema,
-        expectedRevision: z.number().int().nonnegative(),
+        expectedRevision: recordRevisionSchema,
+        expectedSubmissionRevision: submissionRevisionSchema,
       }),
     )
     .min(1)

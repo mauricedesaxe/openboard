@@ -164,6 +164,10 @@ test("moves event operations through focused routes", async ({
   await page.reload();
   const activeMember = page.locator(".team-row", { hasText: correctedEmail });
   await activeMember.getByRole("button", { name: "Revoke" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /^Revoke \w+ role$/ })
+    .click();
   await expect(page.getByText("Role revoked")).toBeVisible();
 
   const revokeEmail = `revoke-invitation-${suffix}@example.com`;
