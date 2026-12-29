@@ -28,6 +28,7 @@ import {
 } from "../communications/repository";
 import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   countedReviews,
   reviewAuditEvents,
@@ -51,11 +52,7 @@ import {
 } from "../database/schema";
 import { findEventForOrganizer } from "../events/repository";
 
-import {
-  databaseErrorText,
-  refusedWrite,
-  type ReviewWriteError,
-} from "./errors";
+import { refusedWrite, type ReviewWriteError } from "./errors";
 import {
   findOpenOrLatestReviewRound,
   isAuthor,

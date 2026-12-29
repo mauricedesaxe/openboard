@@ -1,5 +1,7 @@
 import { TRPCError } from "@trpc/server";
 
+import { databaseErrorText } from "../database/errors";
+
 export type ReviewWriteError =
   | "invalid_assignment"
   | "not_found"
@@ -57,14 +59,6 @@ export function reviewWriteFailure(error: ReviewWriteError): TRPCError {
     });
   }
   return new TRPCError({ code: "CONFLICT", message: conflictMessages[error] });
-}
-
-// Drizzle wraps a single statement's failure, leaving the trigger's reason on the
-// cause, but passes a batch's failure through as it is.
-export function databaseErrorText(error: unknown): string {
-  return error instanceof Error && error.cause !== undefined
-    ? `${String(error)} ${databaseErrorText(error.cause)}`
-    : String(error);
 }
 
 /** Answers a refused write with the first listed trigger or constraint its failure names. */

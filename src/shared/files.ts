@@ -25,3 +25,15 @@ export const storedFileSchema = z.object({
 });
 
 export type StoredFile = z.infer<typeof storedFileSchema>;
+
+export function acceptsContentType(
+  acceptedTypes: string[],
+  contentType: string,
+): boolean {
+  const normalized = contentType.toLowerCase();
+  return acceptedTypes.some(
+    (accepted) =>
+      accepted === normalized ||
+      (accepted.endsWith("/*") && normalized.startsWith(accepted.slice(0, -1))),
+  );
+}

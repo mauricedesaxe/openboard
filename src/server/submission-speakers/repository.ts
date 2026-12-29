@@ -4,6 +4,7 @@ import type { InvitationId } from "../../shared/event-team";
 import type { UserId } from "../../shared/events";
 import type { SubmissionSpeakerId } from "../../shared/submissions";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   cfps,
   decisions,
@@ -178,22 +179,7 @@ export async function replaceSubmissionSpeakerInvitation(
   );
   if (!editable) return { ok: false, error: "not_found" };
   if (!editable.editable) return { ok: false, error: "submission_closed" };
-  const [speaker] = await database
-    .select({
-      id: submissionSpeakers.id,
-      email: submissionSpeakers.invitedEmail,
-      name: submissionSpeakers.invitedName,
-    })
-    .from(submissionSpeakers)
-    .where(
-      and(
-        eq(submissionSpeakers.id, input.speakerId),
-        eq(submissionSpeakers.submissionId, input.submissionId),
-        isNull(submissionSpeakers.removedAt),
-        isNull(submissionSpeakers.claimedUserId),
-      ),
-    )
-    .limit(1);
+  const speaker = await findUnclaimedSpeaker(database, input);
   const [replaced] = await database
     .select({ id: submissionSpeakerInvitations.id })
     .from(submissionSpeakerInvitations)
@@ -294,22 +280,7 @@ export async function resendSubmissionSpeakerInvitation(
   );
   if (!editable) return { ok: false, error: "not_found" };
   if (!editable.editable) return { ok: false, error: "submission_closed" };
-  const [speaker] = await database
-    .select({
-      id: submissionSpeakers.id,
-      email: submissionSpeakers.invitedEmail,
-      name: submissionSpeakers.invitedName,
-    })
-    .from(submissionSpeakers)
-    .where(
-      and(
-        eq(submissionSpeakers.id, input.speakerId),
-        eq(submissionSpeakers.submissionId, input.submissionId),
-        isNull(submissionSpeakers.removedAt),
-        isNull(submissionSpeakers.claimedUserId),
-      ),
-    )
-    .limit(1);
+  const speaker = await findUnclaimedSpeaker(database, input);
   if (!speaker) return { ok: false, error: "not_found" };
   const [pending] = await database
     .select({ id: submissionSpeakerInvitations.id })
@@ -440,7 +411,7 @@ export async function removeSubmissionSpeaker(
       ? { ok: true, value: { removed: true } }
       : { ok: false, error: "not_found" };
   } catch (error: unknown) {
-    return String(error).includes("last_submission_speaker")
+    return databaseErrorText(error).includes("last_submission_speaker")
       ? { ok: false, error: "last_speaker" }
       : { ok: false, error: "persistence_failed" };
   }
@@ -496,6 +467,29 @@ async function findEditableSubmission(
       submission.cfpStatus === "open" &&
       new Date(submission.deadline) > new Date(),
   };
+}
+
+async function findUnclaimedSpeaker(
+  database: Database,
+  input: { submissionId: string; speakerId: SubmissionSpeakerId },
+) {
+  const [speaker] = await database
+    .select({
+      id: submissionSpeakers.id,
+      email: submissionSpeakers.invitedEmail,
+      name: submissionSpeakers.invitedName,
+    })
+    .from(submissionSpeakers)
+    .where(
+      and(
+        eq(submissionSpeakers.id, input.speakerId),
+        eq(submissionSpeakers.submissionId, input.submissionId),
+        isNull(submissionSpeakers.removedAt),
+        isNull(submissionSpeakers.claimedUserId),
+      ),
+    )
+    .limit(1);
+  return speaker;
 }
 
 type InvitationLookupValue = {

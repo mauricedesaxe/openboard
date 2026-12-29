@@ -2,11 +2,11 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 
 import { saveAndOpenCfp, updateDraftCfp } from "../src/server/cfps/repository";
-import { createDatabase, type Database } from "../src/server/database/client";
 import { updateEventSettings } from "../src/server/events/settings";
 import { cfpSchema } from "../src/shared/cfps";
 import type { UserId } from "../src/shared/events";
 
+import { databaseWithCompetingEdit } from "./competing-edit";
 import { callTrpc, getResult, signIn, testEnvironment } from "./support";
 
 const hour = 3_600_000;
@@ -387,39 +387,4 @@ async function readState(slug: string) {
       deadline: z.string(),
     })
     .parse(row);
-}
-
-/** Runs another person's edit after the code has read and before it writes. */
-function databaseWithCompetingEdit(edit: () => Promise<void>): Database {
-  const { DB } = testEnvironment;
-  let pending = true;
-  const competeOnce = async () => {
-    if (!pending) return;
-    pending = false;
-    await edit();
-  };
-  const originals = new WeakMap<object, D1PreparedStatement>();
-  const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
-    // drizzle calls only bind and run on the statement of an update.
-    const wrapped = {
-      bind: (...values: unknown[]) => wrap(statement.bind(...values)),
-      run: async () => {
-        await competeOnce();
-        return statement.run();
-      },
-    } as unknown as D1PreparedStatement;
-    originals.set(wrapped, statement);
-    return wrapped;
-  };
-  // drizzle calls only prepare and batch on the binding.
-  return createDatabase({
-    prepare: (query: string) =>
-      /^update/i.test(query) ? wrap(DB.prepare(query)) : DB.prepare(query),
-    batch: async (statements: D1PreparedStatement[]) => {
-      await competeOnce();
-      return DB.batch(
-        statements.map((statement) => originals.get(statement) ?? statement),
-      );
-    },
-  } as unknown as D1Database);
 }

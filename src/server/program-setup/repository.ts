@@ -13,6 +13,7 @@ import {
 import type { TrackId } from "../../shared/cfps";
 import type { RoomId, UserId } from "../../shared/events";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import { cfps, rooms, tracks } from "../database/schema";
 import { findEventForOrganizer } from "../events/repository";
 
@@ -488,7 +489,7 @@ async function hasActiveOptionName(
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
-  return String(error).toLowerCase().includes("unique");
+  return databaseErrorText(error).toLowerCase().includes("unique");
 }
 
 async function findEventOption(
