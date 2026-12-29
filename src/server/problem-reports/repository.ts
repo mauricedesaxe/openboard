@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { UserId } from "../../shared/events";
 import type { Database } from "../database/client";
+import { keyedDigest } from "../identity/keyed-digest";
 
 const reportLimit = 3;
 const attemptLimit = 10;
@@ -19,11 +20,11 @@ export async function reserveProblemReport(
   keySecret: string,
   now: Date,
 ): Promise<ProblemReportReservation | undefined> {
-  const key = await digestIdentity(
-    identity.type === "user"
-      ? `user:${identity.userId}`
-      : `ip:${identity.ipAddress}`,
+  const key = await keyedDigest(
     keySecret,
+    identity.type === "user"
+      ? `problem-report:user:${identity.userId}`
+      : `problem-report:ip:${identity.ipAddress}`,
   );
   const windowStart = now.getTime() - reportWindowMs;
   await database.run(sql`
@@ -66,25 +67,4 @@ export async function releaseProblemReportReservation(
     SET report_count = MAX(0, report_count - 1)
     WHERE key = ${reservation.key}
   `);
-}
-
-async function digestIdentity(
-  identity: string,
-  secret: string,
-): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const digest = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(`problem-report:${identity}`),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
