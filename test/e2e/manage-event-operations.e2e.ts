@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { z } from "zod";
 
 import { signIn } from "./support";
 
@@ -145,7 +146,9 @@ test("moves event operations through focused routes", async ({
     `/api/dev/invitation-secret?email=${encodeURIComponent(correctedEmail)}`,
   );
   expect(secretResponse.ok()).toBe(true);
-  const { secret } = (await secretResponse.json()) as { secret: string };
+  const { secret } = z
+    .object({ secret: z.string() })
+    .parse(await secretResponse.json());
   const recipientContext = await browser.newContext();
   const recipientPage = await recipientContext.newPage();
   await recipientPage.goto("/");
@@ -154,6 +157,9 @@ test("moves event operations through focused routes", async ({
   await recipientPage
     .getByRole("button", { name: "Accept invitation" })
     .click();
+  // The app opens the event only once the role is stored. Closing this browser
+  // sooner can cut the request off and leave the invitation pending.
+  await expect(recipientPage).toHaveURL(new RegExp(`/events/${slug}$`));
   await recipientContext.close();
   await page.reload();
   const activeMember = page.locator(".team-row", { hasText: correctedEmail });
