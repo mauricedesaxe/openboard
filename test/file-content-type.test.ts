@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { matchesStoredFileContentType } from "../src/server/files/repository";
+import { matchesStoredFileContentType } from "../src/shared/files";
 
 describe("stored file content type guards", () => {
   test("accepts a valid PDF header", () => {

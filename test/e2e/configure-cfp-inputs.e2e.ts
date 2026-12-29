@@ -44,9 +44,12 @@ test("refreshes the public CFP after its definition changes", async ({
   await options.pressSequentially("First, Second choice");
   await expect(options).toHaveValue("First, Second choice");
   await page.getByRole("button", { name: "+ File" }).click();
-  await expect(
-    page.getByRole("textbox", { name: "Accepted MIME types" }),
-  ).toHaveValue("application/pdf");
+  // The builder offers exactly the types the upload path stores, so an
+  // organizer cannot ask for one that every applicant would be refused.
+  const fileTypes = page.getByRole("group", { name: "Accepted file types" });
+  await expect(fileTypes.getByRole("checkbox")).toHaveCount(5);
+  await expect(fileTypes.getByRole("checkbox", { name: "PDF" })).toBeChecked();
+  await fileTypes.getByRole("checkbox", { name: "PNG" }).check();
   await expect(page.getByLabel("Maximum MB")).toHaveValue("10");
 
   await page.getByRole("textbox", { name: "CFP name" }).fill("Browser CFP");
@@ -307,6 +310,8 @@ test("refreshes the public CFP after its tracks change", async ({ page }) => {
     .getByRole("textbox", { name: "New track name" })
     .fill("Web systems");
   await page.getByRole("button", { name: "Add" }).first().click();
+  // Leaving at once can cancel the request that creates the track.
+  await expect(page.getByText("Track created", { exact: true })).toBeVisible();
   await page.goto(`/events/${slug}/cfp/manage`);
   await page.getByRole("textbox", { name: "CFP name" }).fill("Browser CFP");
   await page.getByRole("button", { name: "Create draft" }).click();

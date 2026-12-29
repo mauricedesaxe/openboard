@@ -54,7 +54,7 @@ test("resumes a local draft and submits after sign-in", async ({ page }) => {
     ),
   ).toBeLessThan(400);
   await page.getByLabel("Audience").selectOption("Experienced");
-  await expect(page.getByText("application/pdf · Up to 1 MB")).toBeVisible();
+  await expect(page.getByText("PDF up to 1 MB")).toBeVisible();
   await page
     .getByRole("textbox", { name: "Workshop requirements" })
     .fill("Keep this answer while hidden.");

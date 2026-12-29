@@ -435,6 +435,14 @@ a {
   color: var(--ink);
   outline: none;
 }
+/* A picked file is kept and named by the form, so the browser's own status text
+   would read "No file chosen" beside it. */
+.field .file-input {
+  color: transparent;
+}
+.field .file-input::file-selector-button {
+  color: var(--ink);
+}
 .field textarea {
   min-height: 130px;
   resize: vertical;
@@ -2353,7 +2361,57 @@ a {
   font: 11px "DM Mono";
   text-transform: uppercase;
 }
+.file-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 20px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.file-choice p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.file-choice-attention {
+  border: 1px solid #a22d18;
+  border-left-width: 4px;
+  padding: 12px 15px;
+  background: rgba(162, 45, 24, 0.06);
+}
+.builder-title + form > .file-choice {
+  margin-bottom: 28px;
+}
+.file-choice-actions,
+.file-type-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+.file-types {
+  min-width: 0;
+  margin: 0 0 24px;
+  border: 0;
+  padding: 0;
+}
+.custom-field-card .file-types legend {
+  padding: 0;
+  color: inherit;
+}
+.file-types .file-choice {
+  margin: 10px 0 12px;
+}
+.file-type-options {
+  margin-top: 10px;
+  font-size: 14px;
+}
 .field-rules {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
   justify-content: flex-start;
   flex-wrap: wrap;
   font-size: 12px;

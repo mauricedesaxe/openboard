@@ -7,6 +7,7 @@ import {
   cfpPartLabels,
   reconcileCfpEdits,
   sameCfpPart,
+  withUsableFileTypes,
   type CfpPart,
   type CfpReconciliation,
   type SavedCfp,
@@ -35,7 +36,7 @@ export function useCfpEditConflict({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [base, setBase] = useState<CfpDefinitionInput & Partial<SavedCfp>>(
-    () => cfp ?? definition,
+    () => (cfp ? withUsableFileTypes(cfp) : definition),
   );
   const [newerSaved, setNewerSaved] = useState<SavedCfp>();
   const [conflict, setConflict] = useState<CfpEditConflict>();
@@ -75,7 +76,7 @@ export function useCfpEditConflict({
   /** Returns nothing when another organizer created this draft meanwhile. */
   function startSave(current: SavedCfp) {
     if (base.revision === undefined) {
-      setNewerSaved(current);
+      setNewerSaved(withUsableFileTypes(current));
       return undefined;
     }
     setConflict(undefined);
@@ -83,7 +84,7 @@ export function useCfpEditConflict({
   }
 
   function markSaved(saved: SavedCfp) {
-    setBase(saved);
+    setBase(withUsableFileTypes(saved));
     setConflict(undefined);
   }
 
@@ -117,9 +118,11 @@ function savedVersion(
   setup: { draft: SavedCfp | null; open: SavedCfp | null } | undefined,
   editedId: SavedCfp["id"] | undefined,
 ) {
-  return editedId === undefined
-    ? setup?.draft
-    : [setup?.open, setup?.draft].find((saved) => saved?.id === editedId);
+  const saved =
+    editedId === undefined
+      ? setup?.draft
+      : [setup?.open, setup?.draft].find((version) => version?.id === editedId);
+  return saved && withUsableFileTypes(saved);
 }
 
 function differsFrom(base: Partial<SavedCfp>, saved: SavedCfp): boolean {

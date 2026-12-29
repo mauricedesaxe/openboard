@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull, or } from "drizzle-orm";
+import { and, eq, exists, isNull } from "drizzle-orm";
 
 import {
   cfpFormContractSchema,
@@ -20,6 +20,8 @@ import { databaseErrorText } from "../database/errors";
 import { cfps, events, reviewRounds, tracks } from "../database/schema";
 import { findEventForOrganizer } from "../events/repository";
 import { eventChangedSince, eventIsAtRevision } from "../events/revision";
+
+import { keepsSealedForm } from "./sealed-form";
 
 type CfpWriteResult =
   | { ok: true; value: Cfp }
@@ -187,11 +189,8 @@ export async function updateDraftCfp(
   }
   const formatsJson = JSON.stringify(input.formats);
   const customFieldsJson = JSON.stringify(input.customFields);
-  if (
-    existing.lockedAt &&
-    (existing.formatsJson !== formatsJson ||
-      existing.customFieldsJson !== customFieldsJson)
-  ) {
+  const keepsForm = keepsSealedForm(existing, input);
+  if (existing.lockedAt && !keepsForm) {
     return { ok: false, error: "structure_locked" };
   }
   const deadline = deadlineUnchanged ? existing.deadline : input.deadline;
@@ -213,13 +212,9 @@ export async function updateDraftCfp(
             eq(cfps.eventId, event.id),
             eq(cfps.revision, existing.revision),
             eventIsAtRevision(database, event),
-            or(
-              isNull(cfps.structureLockedAt),
-              and(
-                eq(cfps.formatsJson, formatsJson),
-                eq(cfps.customFieldsJson, customFieldsJson),
-              ),
-            ),
+            // A proposal can seal the form after the read above. The revision
+            // pins the stored questions, so the earlier comparison still holds.
+            keepsForm ? undefined : isNull(cfps.structureLockedAt),
           ),
         ),
       database
