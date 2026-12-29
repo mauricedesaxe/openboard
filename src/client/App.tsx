@@ -60,7 +60,11 @@ import {
   slugifyEventName,
   type EventInput,
 } from "../shared/events";
-import { MAX_STORED_FILE_BYTES, type StoredFile } from "../shared/files";
+import {
+  acceptsContentType,
+  MAX_STORED_FILE_BYTES,
+  type StoredFile,
+} from "../shared/files";
 import {
   speakerHeadshotUploadSchema,
   type SpeakerHeadshotUpload,
@@ -2540,15 +2544,6 @@ function openProposalFileDatabase() {
         request.error ?? new Error("The local file database could not open."),
       );
   });
-}
-
-function acceptedBrowserFile(acceptedTypes: string[], contentType: string) {
-  const normalized = contentType.toLowerCase();
-  return acceptedTypes.some(
-    (accepted) =>
-      accepted === normalized ||
-      (accepted.endsWith("/*") && normalized.startsWith(accepted.slice(0, -1))),
-  );
 }
 
 function formatAcceptedTypes(acceptedTypes: string[]) {
@@ -5791,7 +5786,7 @@ function SubmissionPage() {
                     if (field.type !== "file" || !file) return;
                     if (
                       file.size > field.maxSizeMb * 1_000_000 ||
-                      !acceptedBrowserFile(field.acceptedTypes, file.type)
+                      !acceptsContentType(field.acceptedTypes, file.type)
                     ) {
                       setFileError(
                         `Choose ${formatAcceptedTypes(field.acceptedTypes)} up to ${field.maxSizeMb} MB.`,
@@ -6382,7 +6377,7 @@ function PublicCfpPage() {
     if (!file) return;
     if (
       file.size > field.maxSizeMb * 1_000_000 ||
-      !acceptedBrowserFile(field.acceptedTypes, file.type)
+      !acceptsContentType(field.acceptedTypes, file.type)
     ) {
       setFileError(
         `Choose ${formatAcceptedTypes(field.acceptedTypes)} up to ${field.maxSizeMb} MB.`,

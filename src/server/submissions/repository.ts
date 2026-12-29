@@ -16,7 +16,7 @@ import {
   type CustomField,
 } from "../../shared/cfps";
 import type { UserId } from "../../shared/events";
-import type { StoredFileId } from "../../shared/files";
+import { acceptsContentType, type StoredFileId } from "../../shared/files";
 import {
   proposalAnswersSchema,
   submissionSchema,
@@ -1046,7 +1046,7 @@ export async function uploadProposalFile(
   );
   if (
     field?.type !== "file" ||
-    !acceptedContentType(field.acceptedTypes, input.contentType)
+    !acceptsContentType(field.acceptedTypes, input.contentType)
   ) {
     return { ok: false, error: "invalid_file" };
   }
@@ -1058,7 +1058,7 @@ export async function uploadProposalFile(
     input,
     (bytes, contentType) =>
       bytes.byteLength <= field.maxSizeMb * 1_000_000 &&
-      acceptedContentType(field.acceptedTypes, contentType) &&
+      acceptsContentType(field.acceptedTypes, contentType) &&
       matchesStoredFileContentType(bytes, contentType),
   );
   if (!stored.ok) return { ok: false, error: "invalid_file" };
@@ -1218,7 +1218,7 @@ function validFileAnswer(
   if (!file) return !field.required;
   return (
     file.sizeBytes <= field.maxSizeMb * 1_000_000 &&
-    acceptedContentType(field.acceptedTypes, file.contentType)
+    acceptsContentType(field.acceptedTypes, file.contentType)
   );
 }
 
@@ -1355,15 +1355,6 @@ function storedFileValue(file: {
     id: file.id as StoredFileId,
     url: `/api/submission-files/${file.id}`,
   };
-}
-
-function acceptedContentType(acceptedTypes: string[], contentType: string) {
-  const normalized = contentType.toLowerCase();
-  return acceptedTypes.some(
-    (accepted) =>
-      accepted === normalized ||
-      (accepted.endsWith("/*") && normalized.startsWith(accepted.slice(0, -1))),
-  );
 }
 
 function isPublished(status: typeof decisions.$inferSelect.status): boolean {
