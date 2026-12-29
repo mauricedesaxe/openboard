@@ -1,4 +1,8 @@
-import { ORGANIZER_CFP_AREA } from "../shared/event-routes";
+import {
+  eventHomePath,
+  ORGANIZER_CFP_AREA,
+  RESERVED_EVENT_SLUG,
+} from "../shared/event-routes";
 
 export type NavigationEvent =
   | {
@@ -26,7 +30,8 @@ export function hasEventPermission(
 }
 
 export function eventSlugFromPath(pathname: string): string | undefined {
-  return pathname.match(/^\/events\/([^/]+)(?:\/|$)/)?.[1];
+  const [, slug, rest] = pathname.match(/^\/events\/([^/]+)(?:\/(.*))?$/) ?? [];
+  return slug === RESERVED_EVENT_SLUG && !rest ? undefined : slug;
 }
 
 export function eventSwitchPath(
@@ -49,7 +54,7 @@ export function eventSwitchPath(
     (organizerOnly.has(area) && !hasEventPermission(event, "organizer")) ||
     (ownerOnly && event.access !== "owner")
   ) {
-    return `/events/${event.slug}`;
+    return eventHomePath(event.slug);
   }
   const reviewPath = route.match(
     /^review(?:\/(?:assignments|decisions|my-reviews))?$/,
@@ -58,7 +63,9 @@ export function eventSwitchPath(
     return reviewLandingPath(event.slug, reviewPath, event.permissions);
   }
   const targetArea = area === "cfp" ? ORGANIZER_CFP_AREA : route;
-  return `/events/${event.slug}${targetArea ? `/${targetArea}` : ""}`;
+  return targetArea && targetArea !== "home"
+    ? `/events/${event.slug}/${targetArea}`
+    : eventHomePath(event.slug);
 }
 
 export function reviewLandingPath(
@@ -77,5 +84,5 @@ export function reviewLandingPath(
   }
   if (organizer) return `/events/${slug}/review`;
   if (reviewer) return `/events/${slug}/review/my-reviews`;
-  return `/events/${slug}`;
+  return eventHomePath(slug);
 }

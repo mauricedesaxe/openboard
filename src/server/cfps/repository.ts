@@ -12,12 +12,13 @@ import {
 } from "../../shared/cfps";
 import {
   instantFallsAfterLocalDate,
-  isoToEventLocalDateTime,
+  isSameLocalMinute,
 } from "../../shared/date-time";
-import type { UserId } from "../../shared/events";
+import type { Event, UserId } from "../../shared/events";
 import type { Database } from "../database/client";
 import { cfps, events, reviewRounds, tracks } from "../database/schema";
 import { findEventForOrganizer } from "../events/repository";
+import { eventChangedSince, eventIsAtRevision } from "../events/revision";
 
 type CfpWriteResult =
   | { ok: true; value: Cfp }
@@ -86,13 +87,7 @@ export async function createDraftCfp(
   if (new Date(input.deadline) <= new Date()) {
     return { ok: false, error: "deadline_passed" };
   }
-  if (
-    instantFallsAfterLocalDate({
-      instant: input.deadline,
-      localDate: event.endsOn,
-      timezone: event.timezone,
-    })
-  ) {
+  if (fallsAfterEvent(event, input.deadline)) {
     return { ok: false, error: "deadline_after_event" };
   }
 
@@ -156,15 +151,6 @@ export async function updateDraftCfp(
 ): Promise<CfpWriteResult> {
   const event = await findEventForOrganizer(database, userId, slug);
   if (!event) return { ok: false, error: "not_found" };
-  if (
-    instantFallsAfterLocalDate({
-      instant: input.deadline,
-      localDate: event.endsOn,
-      timezone: event.timezone,
-    })
-  ) {
-    return { ok: false, error: "deadline_after_event" };
-  }
 
   const [existing] = await database
     .select({
@@ -183,21 +169,18 @@ export async function updateDraftCfp(
   if (existing.deadline !== input.expectedDeadline) {
     return { ok: false, error: "cfp_changed" };
   }
-  const deadlineUnchanged =
-    isoToEventLocalDateTime({
-      instant: input.deadline,
-      timezone: event.timezone,
-    }) ===
-    isoToEventLocalDateTime({
-      instant: existing.deadline,
-      timezone: event.timezone,
-    });
-  if (
-    existing.status === "draft" &&
-    new Date(input.deadline) <= new Date() &&
-    !deadlineUnchanged
-  ) {
-    return { ok: false, error: "deadline_passed" };
+  const deadlineUnchanged = isSameLocalMinute(
+    input.deadline,
+    existing.deadline,
+    event.timezone,
+  );
+  if (!deadlineUnchanged) {
+    if (fallsAfterEvent(event, input.deadline)) {
+      return { ok: false, error: "deadline_after_event" };
+    }
+    if (existing.status === "draft" && new Date(input.deadline) <= new Date()) {
+      return { ok: false, error: "deadline_passed" };
+    }
   }
   if (
     existing.lockedAt &&
@@ -229,6 +212,7 @@ export async function updateDraftCfp(
           eq(cfps.deadline, input.expectedDeadline),
           eq(cfps.status, existing.status),
           existing.lockedAt ? undefined : isNull(cfps.structureLockedAt),
+          eventIsAtRevision(database, event),
         ),
       );
     if (result.meta.changes === 0) {
@@ -244,10 +228,7 @@ export async function updateDraftCfp(
         .where(and(eq(cfps.id, cfpId), eq(cfps.eventId, event.id)))
         .limit(1);
       if (!latest) return { ok: false, error: "not_found" };
-      if (
-        latest.deadline !== existing.deadline ||
-        latest.status !== existing.status
-      ) {
+      if (await changedSince(database, event, existing, latest)) {
         return { ok: false, error: "cfp_changed" };
       }
       if (
@@ -269,6 +250,7 @@ export async function updateDraftCfp(
               eq(cfps.deadline, latest.deadline),
               eq(cfps.status, latest.status),
               eq(cfps.structureLockedAt, latest.lockedAt),
+              eventIsAtRevision(database, event),
             ),
           );
         if (metadataResult.meta.changes > 0) {
@@ -316,13 +298,7 @@ export async function saveAndOpenCfp(
 ): Promise<CfpWriteResult> {
   const event = await findEventForOrganizer(database, userId, slug);
   if (!event) return { ok: false, error: "not_found" };
-  if (
-    instantFallsAfterLocalDate({
-      instant: input.deadline,
-      localDate: event.endsOn,
-      timezone: event.timezone,
-    })
-  ) {
+  if (fallsAfterEvent(event, input.deadline)) {
     return { ok: false, error: "deadline_after_event" };
   }
   const [currentOpen] = await database
@@ -353,15 +329,11 @@ export async function saveAndOpenCfp(
   if (target.deadline !== input.expectedDeadline) {
     return { ok: false, error: "cfp_changed" };
   }
-  const deadlineUnchanged =
-    isoToEventLocalDateTime({
-      instant: input.deadline,
-      timezone: event.timezone,
-    }) ===
-    isoToEventLocalDateTime({
-      instant: target.deadline,
-      timezone: event.timezone,
-    });
+  const deadlineUnchanged = isSameLocalMinute(
+    input.deadline,
+    target.deadline,
+    event.timezone,
+  );
   const deadline = deadlineUnchanged ? target.deadline : input.deadline;
   if (new Date(deadline) <= new Date()) {
     return { ok: false, error: "deadline_passed" };
@@ -385,6 +357,7 @@ export async function saveAndOpenCfp(
           eq(cfps.deadline, input.expectedDeadline),
           eq(cfps.status, currentOpen ? "open" : "draft"),
           isNull(cfps.structureLockedAt),
+          eventIsAtRevision(database, event),
           exists(
             database
               .select({ id: tracks.id })
@@ -406,11 +379,7 @@ export async function saveAndOpenCfp(
         .where(and(eq(cfps.id, cfpId), eq(cfps.eventId, event.id)))
         .limit(1);
       if (latest?.lockedAt) return { ok: false, error: "structure_locked" };
-      if (
-        latest &&
-        (latest.deadline !== input.expectedDeadline ||
-          latest.status !== target.status)
-      ) {
+      if (latest && (await changedSince(database, event, target, latest))) {
         return { ok: false, error: "cfp_changed" };
       }
 
@@ -499,6 +468,29 @@ export async function findPublicCfp(
       customFields: JSON.parse(row.customFieldsJson) as unknown,
     }),
   };
+}
+
+type CallState = Pick<typeof cfps.$inferSelect, "deadline" | "status">;
+
+async function changedSince(
+  database: Database,
+  event: Event,
+  read: CallState,
+  latest: CallState,
+): Promise<boolean> {
+  return (
+    latest.deadline !== read.deadline ||
+    latest.status !== read.status ||
+    (await eventChangedSince(database, event))
+  );
+}
+
+function fallsAfterEvent(event: Event, deadline: string): boolean {
+  return instantFallsAfterLocalDate({
+    instant: deadline,
+    localDate: event.endsOn,
+    timezone: event.timezone,
+  });
 }
 
 function parseCfp(row: typeof cfps.$inferSelect): Cfp {

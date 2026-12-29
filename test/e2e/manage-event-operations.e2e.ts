@@ -14,6 +14,7 @@ test("moves event operations through focused routes", async ({
     `browser-operations-owner-${suffix}@example.com`,
     "Open my board",
   );
+  // Setup only: this test starts from two existing events.
   const create = await page.request.post("/api/trpc/events.create", {
     data: {
       name: "Browser Operations Conference",
@@ -25,6 +26,7 @@ test("moves event operations through focused routes", async ({
   });
   expect(create.ok()).toBe(true);
   const secondSlug = `browser-operations-second-${suffix}`;
+  // Setup only, as above.
   const createSecond = await page.request.post("/api/trpc/events.create", {
     data: {
       name: "Second Browser Conference",
@@ -104,7 +106,10 @@ test("moves event operations through focused routes", async ({
   const ownerAccessRows = page.locator(".team-row", {
     hasText: `browser-operations-owner-${suffix}@example.com`,
   });
-  await expect(ownerAccessRows).toHaveCount(3);
+  await expect(ownerAccessRows).toHaveCount(1);
+  await expect(ownerAccessRows).toContainText(
+    "Event owner · organizer · reviewer",
+  );
   await expect(
     ownerAccessRows.getByRole("button", { name: "Revoke" }),
   ).toHaveCount(0);
@@ -135,6 +140,7 @@ test("moves event operations through focused routes", async ({
     .click();
   await expect(page.getByText(correctedEmail)).toBeVisible();
 
+  // The invitation link exists only in the captured email.
   const secretResponse = await page.request.get(
     `/api/dev/invitation-secret?email=${encodeURIComponent(correctedEmail)}`,
   );
@@ -190,7 +196,8 @@ test("moves event operations through focused routes", async ({
   await page
     .getByRole("textbox", { name: "Event name" })
     .fill("Browser Operations Summit");
-  await page.getByLabel("Timezone").selectOption("America/Toronto");
+  await page.getByLabel("Timezone").fill("toronto");
+  await page.getByRole("option", { name: "America/Toronto" }).click();
   await page.getByRole("button", { name: "Save event settings" }).click();
   await expect(page.getByText("Event settings saved")).toBeVisible();
   await page.reload();

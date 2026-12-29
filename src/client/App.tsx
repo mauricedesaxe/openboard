@@ -46,15 +46,20 @@ import {
   isoToEventLocalDateTime,
   resolveEventLocalDateTime,
 } from "../shared/date-time";
-import { ORGANIZER_CFP_AREA } from "../shared/event-routes";
-import type { EventRole, InvitationId } from "../shared/event-team";
+import {
+  eventAreaPath,
+  eventHomePath,
+  ORGANIZER_CFP_AREA,
+} from "../shared/event-routes";
+import {
+  groupTeamMembers,
+  type EventRole,
+  type InvitationId,
+} from "../shared/event-team";
 import {
   eventInputSchema,
-  eventSettingsInputSchema,
-  listTimezones,
   slugifyEventName,
   type EventInput,
-  type EventSettingsInput,
 } from "../shared/events";
 import { MAX_STORED_FILE_BYTES, type StoredFile } from "../shared/files";
 import {
@@ -70,9 +75,16 @@ import {
   type Submission,
   type SubmissionId,
 } from "../shared/submissions";
+import { currentTimezoneName, isSupportedTimezone } from "../shared/timezones";
 
+import { EventHomeLink } from "./EventHomeLink";
+import { AttentionPanel, ReviewerHome, StatusPanel } from "./EventHomePanels";
+import { EventSettingsForm } from "./EventSettingsForm";
+import { Field } from "./Field";
 import { MutationStatus } from "./MutationStatus";
 import { ProblemReportAction } from "./ProblemReportAction";
+import { TeamMemberRow } from "./TeamMemberRow";
+import { TimezoneField } from "./TimezoneField";
 import { authClient } from "./auth";
 import {
   didCompleteOnboarding,
@@ -81,6 +93,8 @@ import {
   trackBrowserEvent,
   trackBrowserPageView,
 } from "./browser-telemetry";
+import { deadlineInputError, deadlineInputRange } from "./cfp-deadline";
+import { formatDeadline, formatEventValidationError } from "./event-format";
 import {
   eventSlugFromPath,
   eventSwitchPath,
@@ -296,10 +310,7 @@ function AuthenticatedApp({ email }: { email: string }) {
           <Route index element={<EventIndex />} />
           <Route path="events/new" element={<CreateEventPage />} />
           <Route path="events/:slug" element={<EventPage />} />
-          <Route
-            path="events/:slug/home"
-            element={<Navigate to=".." replace />}
-          />
+          <Route path="events/:slug/home" element={<EventHomeRoute />} />
           <Route path="events/:slug/tracks" element={<TracksPage />} />
           <Route path="events/:slug/rooms" element={<RoomsPage />} />
           <Route
@@ -503,7 +514,7 @@ function EventNavigation({
               end={path === ""}
               key={label}
               onClick={onNavigate}
-              to={`/events/${event.slug}${path ? `/${path}` : ""}`}
+              to={eventAreaPath(event.slug, path)}
             >
               <span>{label}</span>
               {badgeCount(path) > 0 && (
@@ -809,7 +820,7 @@ function EventIndex() {
             <Link
               className="event-card"
               key={event.id}
-              to={`/events/${event.slug}`}
+              to={eventHomePath(event.slug)}
             >
               <span className="card-index">
                 {String(index + 1).padStart(2, "0")}
@@ -862,7 +873,7 @@ function CreateEventPage() {
       onSuccess: async (event) => {
         trackBrowserEvent("event_created");
         await queryClient.invalidateQueries(trpc.events.list.queryFilter());
-        void navigate(`/events/${event.slug}`);
+        void navigate(eventHomePath(event.slug));
       },
     }),
   );
@@ -871,12 +882,14 @@ function CreateEventPage() {
     slug: "",
     startsOn: "",
     endsOn: "",
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    timezone:
+      currentTimezoneName(Intl.DateTimeFormat().resolvedOptions().timeZone) ??
+      "",
   });
   const [validationError, setValidationError] = useState<string>();
   const [slugEdited, setSlugEdited] = useState(false);
   const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: input.timezone,
+    timeZone: isSupportedTimezone(input.timezone) ? input.timezone : undefined,
   }).format(new Date());
 
   function update<K extends keyof EventInput>(field: K, value: EventInput[K]) {
@@ -978,17 +991,11 @@ function CreateEventPage() {
             label="Timezone"
             name="timezone"
           >
-            <select
+            <TimezoneField
               id="timezone"
-              onChange={(event) => update("timezone", event.target.value)}
+              onChange={(timezone) => update("timezone", timezone)}
               value={input.timezone}
-            >
-              {listTimezones().map((timezone) => (
-                <option key={timezone} value={timezone}>
-                  {timezone}
-                </option>
-              ))}
-            </select>
+            />
           </Field>
           {(validationError || createEvent.error) && (
             <p className="form-error" role="alert">
@@ -1005,6 +1012,15 @@ function CreateEventPage() {
         </form>
       </section>
     </div>
+  );
+}
+
+function EventHomeRoute() {
+  const { slug = "" } = useParams();
+  return eventHomePath(slug) === `/events/${slug}` ? (
+    <Navigate to=".." replace />
+  ) : (
+    <EventPage />
   );
 }
 
@@ -1037,113 +1053,22 @@ function EventPage() {
         </div>
       </div>
       {reviewer && !event.permissions.includes("organizer") ? (
-        <ReviewerHome reviewer={reviewer} slug={slug} />
+        <ReviewerHome
+          reviewer={reviewer}
+          slug={slug}
+          timezone={event.timezone}
+        />
       ) : (
         <>
-          <section className="attention-panel">
-            <div className="attention-heading">
-              <div>
-                <div className="eyebrow">Needs attention</div>
-                <h2>Act on what blocks the event.</h2>
-              </div>
-              <span>
-                {attention.reduce((sum, item) => sum + item.count, 0)}
-              </span>
-            </div>
-            {attention.length === 0 ? (
-              <div className="on-track">
-                <strong>Everything is on track</strong>
-                <span>No current event state needs action.</span>
-              </div>
-            ) : (
-              <div className="attention-list">
-                {attention.map((item) => (
-                  <Link
-                    className={`attention-item attention-${item.severity}`}
-                    key={item.key}
-                    to={item.href}
-                  >
-                    <span className="attention-signal">
-                      {item.severity === "critical"
-                        ? "Action required"
-                        : "Check soon"}
-                    </span>
-                    <div>
-                      <strong>{item.title}</strong>
-                      <p>{item.detail}</p>
-                    </div>
-                    <span aria-hidden="true">→</span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </section>
-          <section className="status-section">
-            <div className="eyebrow">Event status</div>
-            <div className="status-grid">
-              {statuses.map((status) => (
-                <Link
-                  className="status-card"
-                  key={status.key}
-                  to={`/events/${slug}/${status.href}`}
-                >
-                  <span>{status.label}</span>
-                  <strong>{status.value}</strong>
-                  <p>{status.detail}</p>
-                </Link>
-              ))}
-            </div>
-          </section>
+          <AttentionPanel items={attention} timezone={event.timezone} />
+          <StatusPanel
+            slug={slug}
+            statuses={statuses}
+            timezone={event.timezone}
+          />
         </>
       )}
     </div>
-  );
-}
-
-function ReviewerHome({
-  reviewer,
-  slug,
-}: {
-  reviewer: {
-    roundStatus: string;
-    remaining: number;
-    assigned: number;
-    cfpDeadline: string | null;
-  };
-  slug: string;
-}) {
-  return (
-    <section className="reviewer-home">
-      <div className="eyebrow">Your review round</div>
-      <div className="reviewer-home-grid">
-        <div>
-          <span>Round</span>
-          <strong>{reviewer.roundStatus}</strong>
-        </div>
-        <div>
-          <span>Reviews remaining</span>
-          <strong>{reviewer.remaining}</strong>
-        </div>
-        <div>
-          <span>Assigned</span>
-          <strong>{reviewer.assigned}</strong>
-        </div>
-        <div>
-          <span>CFP deadline</span>
-          <strong>
-            {reviewer.cfpDeadline
-              ? reviewer.cfpDeadline.slice(0, 10)
-              : "Not available"}
-          </strong>
-        </div>
-      </div>
-      <Link
-        className="primary-button link-button"
-        to={`/events/${slug}/review`}
-      >
-        My reviews
-      </Link>
-    </section>
   );
 }
 
@@ -1192,164 +1117,6 @@ function EventSettingsPage() {
       </div>
     );
   return <EventSettingsForm event={event.data} key={event.data.slug} />;
-}
-
-function EventSettingsForm({
-  event,
-}: {
-  event: {
-    access: "owner" | "organizer" | "reviewer";
-    name: string;
-    slug: string;
-    startsOn: string;
-    endsOn: string;
-    timezone: string;
-    revision: number;
-  };
-}) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const [input, setInput] = useState<EventSettingsInput>({
-    name: event.name,
-    slug: event.slug,
-    startsOn: event.startsOn,
-    endsOn: event.endsOn,
-    timezone: event.timezone,
-    expectedRevision: event.revision,
-  });
-  const [validationError, setValidationError] = useState<string>();
-  const updateSettings = useMutation(
-    trpc.events.updateSettings.mutationOptions({
-      onSuccess: async (saved) => {
-        setInput({
-          name: saved.name,
-          slug: saved.slug,
-          startsOn: saved.startsOn,
-          endsOn: saved.endsOn,
-          timezone: saved.timezone,
-          expectedRevision: saved.revision,
-        });
-        await Promise.all([
-          queryClient.invalidateQueries(
-            trpc.events.get.queryFilter({ slug: event.slug }),
-          ),
-          queryClient.invalidateQueries(
-            trpc.events.workspace.queryFilter({ slug: event.slug }),
-          ),
-          queryClient.invalidateQueries(trpc.events.list.queryFilter()),
-        ]);
-      },
-    }),
-  );
-  const updateStatus = useMutationStatuses([
-    {
-      mutation: updateSettings,
-      mutationKey: trpc.events.updateSettings.mutationKey(),
-      success: "Event settings saved",
-    },
-  ]);
-
-  function update<K extends keyof EventSettingsInput>(
-    field: K,
-    value: EventSettingsInput[K],
-  ) {
-    setInput((current) => ({ ...current, [field]: value }));
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const parsed = eventSettingsInputSchema.safeParse(input);
-    if (!parsed.success) {
-      setValidationError(formatEventValidationError(parsed.error.issues[0]));
-      return;
-    }
-
-    setValidationError(undefined);
-    updateSettings.mutate(parsed.data);
-  }
-
-  return (
-    <div className="page">
-      <section className="review-heading">
-        <div>
-          <div className="eyebrow">Settings</div>
-          <h1>{event.name}</h1>
-          <p>
-            {formatEventDateRange(event.startsOn, event.endsOn)} ·{" "}
-            {event.timezone}
-          </p>
-        </div>
-      </section>
-      <MutationStatus
-        error={updateStatus.error}
-        success={updateStatus.success}
-      />
-      <form className="form-board settings-form" onSubmit={submit}>
-        <Field label="Event name" name="settings-name">
-          <input
-            disabled={updateSettings.isPending}
-            id="settings-name"
-            onChange={(change) => update("name", change.target.value)}
-            required
-            value={input.name}
-          />
-        </Field>
-        <div className="field-pair">
-          <Field label="Starts" name="settings-startsOn">
-            <input
-              disabled={updateSettings.isPending}
-              id="settings-startsOn"
-              onChange={(change) => update("startsOn", change.target.value)}
-              required
-              type="date"
-              value={input.startsOn}
-            />
-          </Field>
-          <Field label="Ends" name="settings-endsOn">
-            <input
-              disabled={updateSettings.isPending}
-              id="settings-endsOn"
-              min={input.startsOn}
-              onChange={(change) => update("endsOn", change.target.value)}
-              required
-              type="date"
-              value={input.endsOn}
-            />
-          </Field>
-        </div>
-        <Field
-          hint="All deadlines and agenda times use this zone"
-          label="Timezone"
-          name="settings-timezone"
-        >
-          <select
-            disabled={updateSettings.isPending}
-            id="settings-timezone"
-            onChange={(change) => update("timezone", change.target.value)}
-            value={input.timezone}
-          >
-            {listTimezones().map((timezone) => (
-              <option key={timezone} value={timezone}>
-                {timezone}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {(validationError || updateSettings.error) && (
-          <p className="form-error" role="alert">
-            {validationError ?? updateSettings.error?.message}
-          </p>
-        )}
-        <button
-          className="primary-button"
-          disabled={updateSettings.isPending}
-          type="submit"
-        >
-          {updateSettings.isPending ? "Saving…" : "Save event settings"}
-        </button>
-      </form>
-    </div>
-  );
 }
 
 function CommunicationSettingsPage() {
@@ -1868,9 +1635,7 @@ function OrganizerReadinessPage({
 
   return (
     <div className="page onboarding-page">
-      <Link className="arrow-link" to={`/events/${slug}`}>
-        ← Back to event
-      </Link>
+      <EventHomeLink slug={slug} />
       <section className="review-heading">
         <div>
           <div className="eyebrow">{viewCopy.eyebrow}</div>
@@ -3379,9 +3144,7 @@ function OrganizerReviewBoard({
 
   return (
     <div className="page review-page">
-      <Link className="arrow-link" to={`/events/${slug}`}>
-        ← Back to event
-      </Link>
+      <EventHomeLink slug={slug} />
       <section className="review-heading">
         <div>
           <div className="eyebrow">
@@ -3798,9 +3561,7 @@ function ReviewerAssignments({
 
   return (
     <section className="page review-page">
-      <Link className="arrow-link" to={`/events/${slug}`}>
-        ← Back to event
-      </Link>
+      <EventHomeLink slug={slug} />
       <div className="review-heading">
         <div>
           <div className="eyebrow">Your blinded assignments</div>
@@ -4298,41 +4059,18 @@ function EventTeamPanel({ slug }: { slug: string }) {
           <div>
             <div className="eyebrow">Active access</div>
             <div className="team-list">
-              <div className="team-row">
-                <div>
-                  <strong>{team.data.owner?.email}</strong>
-                  <span>Event owner</span>
-                </div>
-              </div>
-              {team.data.roles.map((member) => (
-                <div className="team-row" key={member.id}>
-                  <div>
-                    <strong>{member.email}</strong>
-                    <span>{member.role}</span>
-                  </div>
-                  {member.userId !== team.data.owner?.id && (
-                    <button
-                      className="text-button"
-                      disabled={revokeStatus.isPendingFor(
-                        revoke,
-                        "roleId",
-                        member.id,
-                      )}
-                      onClick={() =>
-                        revoke.mutate({
-                          slug,
-                          roleId: member.id,
-                        })
-                      }
-                      type="button"
-                    >
-                      {revokeStatus.isPendingFor(revoke, "roleId", member.id)
-                        ? "Revoking…"
-                        : "Revoke"}
-                    </button>
-                  )}
-                </div>
-              ))}
+              {groupTeamMembers(team.data.owner, team.data.roles).map(
+                (member) => (
+                  <TeamMemberRow
+                    isRevoking={(roleId) =>
+                      revokeStatus.isPendingFor(revoke, "roleId", roleId)
+                    }
+                    key={member.userId}
+                    member={member}
+                    onRevoke={(roleId) => revoke.mutate({ slug, roleId })}
+                  />
+                ),
+              )}
             </div>
           </div>
           <div>
@@ -4887,7 +4625,7 @@ function InvitationPage({
         await queryClient.invalidateQueries(
           trpc.events.get.queryFilter({ slug: result.eventSlug }),
         );
-        void navigate(`/events/${result.eventSlug}`, { replace: true });
+        void navigate(eventHomePath(result.eventSlug), { replace: true });
       },
     }),
   );
@@ -5551,11 +5289,11 @@ function CfpBuilder({
   const storedDeadline = cfp
     ? isoToEventLocalDateTime({ instant: cfp.deadline, timezone })
     : undefined;
-  const deadlineMin =
-    deadlineLocalDateTime === storedDeadline &&
-    storedDeadline < deadlineBounds.min
-      ? storedDeadline
-      : deadlineBounds.min;
+  const deadlineRange = deadlineInputRange({
+    bounds: deadlineBounds,
+    localDateTime: deadlineLocalDateTime,
+    storedDeadline,
+  });
   const displayStatus = cfp?.publicationStatus ?? "draft";
   const formLabel =
     displayStatus === "draft"
@@ -5577,23 +5315,19 @@ function CfpBuilder({
   }, [cfp?.publicationStatusRefreshMs, queryClient, slug, trpc]);
 
   function parsedDefinition(input: {
-    allowExpiredStoredDeadline: boolean;
+    allowStoredDeadline: boolean;
   }): CfpDefinitionInput | undefined {
-    const currentBounds = cfpDeadlineInputBounds({ endsOn, timezone });
     const resolution = resolveEventLocalDateTime({
       localDateTime: deadlineLocalDateTime,
       timezone,
     });
-    const deadline =
-      resolution.status === "resolved" ? resolution.iso : undefined;
+    const keepsStoredDeadline =
+      input.allowStoredDeadline && deadlineLocalDateTime === storedDeadline;
     const deadlineError = deadlineInputError({
-      deadline,
+      ...cfpDeadlineInputBounds({ endsOn, timezone }),
+      deadline: resolution.status === "resolved" ? resolution.iso : undefined,
       localDateTime: deadlineLocalDateTime,
-      max: currentBounds.max,
-      min: currentBounds.min,
-      allowExpired:
-        input.allowExpiredStoredDeadline &&
-        deadlineLocalDateTime === storedDeadline,
+      allowStored: keepsStoredDeadline,
     });
     if (deadlineError) {
       setValidationError(deadlineError);
@@ -5605,6 +5339,7 @@ function CfpBuilder({
       return undefined;
     }
     if (
+      !keepsStoredDeadline &&
       instantFallsAfterLocalDate({
         instant: parsed.data.deadline,
         localDate: endsOn,
@@ -5624,7 +5359,7 @@ function CfpBuilder({
   function save(event: FormEvent) {
     event.preventDefault();
     const parsed = parsedDefinition({
-      allowExpiredStoredDeadline: Boolean(cfp),
+      allowStoredDeadline: Boolean(cfp),
     });
     if (!parsed) return;
     if (cfp) {
@@ -5638,7 +5373,7 @@ function CfpBuilder({
   }
 
   function saveAndOpen() {
-    const parsed = parsedDefinition({ allowExpiredStoredDeadline: false });
+    const parsed = parsedDefinition({ allowStoredDeadline: false });
     if (!parsed) return;
     if (!cfp) {
       setValidationError({
@@ -5723,8 +5458,7 @@ function CfpBuilder({
             >
               <input
                 id={`cfp-deadline-${formId}`}
-                max={deadlineBounds.max}
-                min={deadlineMin}
+                {...deadlineRange}
                 type="datetime-local"
                 value={deadlineLocalDateTime}
                 onChange={(event) => {
@@ -5746,9 +5480,8 @@ function CfpBuilder({
                     deadlineInputError({
                       deadline,
                       localDateTime,
-                      max: deadlineBounds.max,
-                      min: deadlineBounds.min,
-                      allowExpired: localDateTime === storedDeadline,
+                      ...deadlineBounds,
+                      allowStored: localDateTime === storedDeadline,
                     }),
                   );
                 }}
@@ -5757,10 +5490,8 @@ function CfpBuilder({
                     deadlineInputError({
                       deadline: definition.deadline,
                       localDateTime: event.currentTarget.value,
-                      max: deadlineBounds.max,
-                      min: deadlineBounds.min,
-                      allowExpired:
-                        event.currentTarget.value === storedDeadline,
+                      ...deadlineBounds,
+                      allowStored: event.currentTarget.value === storedDeadline,
                     }),
                   )
                 }
@@ -7504,52 +7235,6 @@ function newCustomField(type: CustomField["type"], key: string): CustomField {
   return { ...base, type };
 }
 
-function formatDeadline(value: string, timezone: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    month: "short",
-    timeZoneName: "short",
-    year: "numeric",
-    timeZone: timezone,
-  }).format(new Date(value));
-}
-
-function deadlineInputError(input: {
-  allowExpired: boolean;
-  deadline: string | undefined;
-  localDateTime: string;
-  max: string;
-  min: string;
-}): { message: string; path: (string | number)[] } | undefined {
-  if (!input.localDateTime) {
-    return {
-      message: "Choose a deadline.",
-      path: ["deadline"],
-    };
-  }
-  if (!input.allowExpired && input.localDateTime < input.min) {
-    return {
-      message: "Choose a deadline in the future.",
-      path: ["deadline"],
-    };
-  }
-  if (input.localDateTime > input.max) {
-    return {
-      message: "Choose a deadline on or before the event end date.",
-      path: ["deadline"],
-    };
-  }
-  if (!input.deadline) {
-    return {
-      message: "Choose a deadline that exists in the event timezone.",
-      path: ["deadline"],
-    };
-  }
-  return undefined;
-}
-
 function cfpValidationError(
   issue:
     | {
@@ -7566,35 +7251,6 @@ function cfpValidationError(
           typeof segment === "string" || typeof segment === "number",
       ) ?? [],
   };
-}
-
-function Field({
-  children,
-  hint,
-  label,
-  name,
-  required,
-}: {
-  children: ReactNode;
-  hint?: string;
-  label: string;
-  name: string;
-  required?: boolean;
-}) {
-  return (
-    <div className="field">
-      <label htmlFor={name}>
-        {label}
-        {required && (
-          <span aria-hidden="true" className="field-required">
-            *
-          </span>
-        )}
-      </label>
-      {children}
-      {hint && <span className="field-hint">{hint}</span>}
-    </div>
-  );
 }
 
 function FullPageStatus({ label }: { label: string }) {
@@ -7628,24 +7284,6 @@ function BoardStatus({ detail, label }: { detail?: string; label: string }) {
       {detail && <p>{detail}</p>}
     </section>
   );
-}
-
-function formatEventValidationError(
-  issue: { message: string; path: PropertyKey[] } | undefined,
-): string {
-  if (!issue) return "Check the event details.";
-
-  const labels: Partial<Record<keyof EventInput, string>> = {
-    name: "Event name",
-    slug: "Slug",
-    startsOn: "Start date",
-    endsOn: "End date",
-    timezone: "Timezone",
-  };
-  const field = issue.path[0];
-  const label =
-    typeof field === "string" ? labels[field as keyof EventInput] : undefined;
-  return label ? `${label}: ${issue.message}` : issue.message;
 }
 
 function safeReturnTo(value: string | null): string {
