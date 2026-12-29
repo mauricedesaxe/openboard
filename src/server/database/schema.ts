@@ -346,6 +346,8 @@ export const submissions = sqliteTable(
       .notNull()
       .references(() => user.id),
     clientDraftId: text("client_draft_id").notNull(),
+    // Null on submissions recorded before requests were compared. Those never match a later request.
+    requestFingerprint: text("request_fingerprint"),
     trackId: text("track_id")
       .notNull()
       .references(() => tracks.id),

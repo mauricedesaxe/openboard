@@ -4,7 +4,13 @@ import { promisify } from "node:util";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 
-import { mutate, query, reviewVersions, signIn } from "./support";
+import {
+  mutate,
+  query,
+  reviewVersions,
+  signIn,
+  signedInUserId,
+} from "./support";
 
 /** The event ends on the night Bucharest repeats 03:00 to 04:00. */
 export const day = "2028-10-28";
@@ -252,6 +258,7 @@ export async function acceptedSession(
     slug,
     cfpId: id,
     clientDraftId: crypto.randomUUID(),
+    draftOwnerUserId: await signedInUserId(speaker.page.request),
     title: sessionTitle,
     abstract: "A session with a speaker who receives calendar updates.",
     format: "Talk",

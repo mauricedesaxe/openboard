@@ -835,6 +835,7 @@ export const appRouter = trpc.router({
             message: "Verify your email before submitting a proposal.",
           });
         }
+        requireDraftOwner(ctx.userId, input.draftOwnerUserId);
         const result = await submitProposal(
           ctx.database,
           ctx.files,
@@ -843,6 +844,12 @@ export const appRouter = trpc.router({
           input,
         );
         if (!result.ok) throwProposalWriteError(result.error);
+        if (result.outcome === "different_request") {
+          return {
+            outcome: result.outcome,
+            submissionId: result.submissionId,
+          };
+        }
         const deliveries = await Promise.all(
           result.invitationDeliveries.map((invitation) =>
             deliverSubmissionSpeakerInvitation(ctx.config, invitation),
@@ -850,12 +857,14 @@ export const appRouter = trpc.router({
         );
         return {
           ...result.value,
+          outcome: result.outcome,
           invitationDeliveryFailed: deliveries.includes("failed"),
         };
       }),
     uploadFile: authenticatedProcedure
       .input(uploadProposalFileSchema)
       .mutation(async ({ ctx, input }) => {
+        requireDraftOwner(ctx.userId, input.draftOwnerUserId);
         const result = await uploadProposalFile(
           ctx.database,
           ctx.files,
@@ -1462,6 +1471,20 @@ function throwCfpWriteError(
   throw new TRPCError({
     code: "INTERNAL_SERVER_ERROR",
     message: "The call for proposals could not be saved.",
+  });
+}
+
+function requireDraftOwner(
+  userId: UserId,
+  draftOwnerUserId: string | undefined,
+): void {
+  if (draftOwnerUserId === userId) return;
+  throw new TRPCError({
+    code: "PRECONDITION_FAILED",
+    message:
+      draftOwnerUserId === undefined
+        ? "This page is out of date. Reload it and check your proposal before submitting."
+        : "You are now signed in as someone else. Nothing was submitted.",
   });
 }
 

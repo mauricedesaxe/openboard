@@ -456,6 +456,7 @@ describe("invite the event team", () => {
           slug: "access-event",
           cfpId: draft.id,
           clientDraftId: crypto.randomUUID(),
+          draftOwnerUserId: owner.userId,
           title: "Reviewer access history",
           abstract: "Preserve the assignment when its event role is revoked.",
           format: "Talk",

@@ -682,3 +682,262 @@ describe("submit a proposal through the local-first flow", () => {
     ).toBe(404);
   });
 });
+
+async function openHarbourCfp(slug: string) {
+  const owner = await signIn(`${slug}-owner@example.com`);
+  await callTrpc(
+    "events.create",
+    {
+      name: "Harbour Systems Conference",
+      slug,
+      startsOn: "2027-08-10",
+      endsOn: "2027-08-12",
+      timezone: "Europe/Berlin",
+    },
+    owner.cookie,
+  );
+  const [track, otherTrack] = await Promise.all(
+    ["Web systems", "Operations"].map(async (name) =>
+      getResult(
+        (await callTrpc("tracks.create", { slug, name }, owner.cookie)).body,
+        idSchema,
+      ),
+    ),
+  );
+  const draft = getResult(
+    (
+      await callTrpc(
+        "cfps.createDraft",
+        {
+          slug,
+          name: "Share your systems story",
+          deadline: "2027-04-30T21:59:00Z",
+          formats: ["Talk", "Workshop"],
+          customFields: [
+            {
+              key: "notes",
+              label: "Anything else?",
+              type: "short_text",
+              required: false,
+            },
+            {
+              key: "outline",
+              label: "Session outline",
+              type: "file",
+              required: false,
+              acceptedTypes: ["application/pdf"],
+              maxSizeMb: 1,
+            },
+          ],
+        },
+        owner.cookie,
+      )
+    ).body,
+    cfpSchema,
+  );
+  await callTrpc(
+    "cfps.open",
+    {
+      slug,
+      cfpId: draft.id,
+      expectedDeadline: draft.deadline,
+      name: draft.name,
+      deadline: draft.deadline,
+      formats: draft.formats,
+      customFields: draft.customFields,
+    },
+    owner.cookie,
+  );
+  if (!track || !otherTrack) throw new Error("Expected both tracks.");
+  return { cfpId: draft.id, trackId: track.id, otherTrackId: otherTrack.id };
+}
+
+// A timed-out test keeps writing to the database this file shares, so counts stay with one call and
+// one uploader.
+async function countProposalRows(cfpId: string, uploaderUserId: string) {
+  return testEnvironment.DB.prepare(
+    `SELECT
+      (SELECT COUNT(*) FROM submissions WHERE cfp_id = ?1) AS submissions,
+      (SELECT COUNT(*) FROM submission_file_uploads WHERE cfp_id = ?1) AS uploads,
+      (SELECT COUNT(*) FROM stored_files WHERE uploaded_by_user_id = ?2) AS files,
+      (SELECT COUNT(*) FROM submission_speaker_invitations AS invitation
+        JOIN submission_speakers AS speaker ON speaker.id = invitation.submission_speaker_id
+        JOIN submissions ON submissions.id = speaker.submission_id
+        WHERE submissions.cfp_id = ?1) AS invitations,
+      (SELECT COUNT(*) FROM communications
+        JOIN submissions ON submissions.id = communications.submission_id
+        WHERE submissions.cfp_id = ?1) AS communications`,
+  )
+    .bind(cfpId, uploaderUserId)
+    .first();
+}
+
+// Intent: approved QA problem H04. A receipt answers only a true retry of identical content,
+// including files and speakers.
+test("reuses a receipt only when every part of the request is the same", async () => {
+  const slug = "harbour-receipts";
+  const { cfpId, trackId, otherTrackId } = await openHarbourCfp(slug);
+  const submitter = await signIn("harbour-submitter@example.com");
+  const clientDraftId = crypto.randomUUID();
+  async function upload(fileName: string, content: string) {
+    return getResult(
+      (
+        await callTrpc(
+          "submissions.uploadFile",
+          {
+            slug,
+            cfpId,
+            clientDraftId,
+            uploadId: crypto.randomUUID(),
+            fieldKey: "outline",
+            customAnswers: {},
+            fileName,
+            contentType: "application/pdf",
+            contentBase64: btoa(content),
+          },
+          submitter.cookie,
+        )
+      ).body,
+      idSchema,
+    ).id;
+  }
+  const speaker = { name: "Ada Moreno", email: "ada-harbour@example.com" };
+  const request = {
+    slug,
+    cfpId,
+    clientDraftId,
+    title: "Keeping ferries on time",
+    abstract: "How a small harbour team rebuilt its timetable service.",
+    format: "Talk",
+    trackId,
+    proposedSpeakers: [speaker],
+    customAnswers: { notes: "Bring questions." },
+    fileAnswers: { outline: await upload("outline.pdf", "%PDF-1.7 ferries") },
+  };
+  async function submit(change: object = {}) {
+    const response = await callTrpc(
+      "submissions.submit",
+      { ...request, ...change },
+      submitter.cookie,
+    );
+    return getResult(
+      response.body,
+      z.object({
+        outcome: z.string(),
+        id: z.string().optional(),
+        submissionId: z.string().optional(),
+      }),
+    );
+  }
+
+  const receipt = await submit();
+  expect(receipt.outcome).toBe("recorded");
+  const recorded = await countProposalRows(cfpId, submitter.userId);
+  expect(recorded).toEqual({
+    submissions: 1,
+    uploads: 0,
+    files: 1,
+    invitations: 1,
+    communications: 1,
+  });
+
+  expect(await submit()).toMatchObject({ outcome: "recorded", id: receipt.id });
+  expect(
+    await submit({
+      fileAnswers: { outline: await upload("outline.pdf", "%PDF-1.7 ferries") },
+    }),
+  ).toMatchObject({ outcome: "recorded", id: receipt.id });
+  expect(await countProposalRows(cfpId, submitter.userId)).toEqual(recorded);
+
+  const changes = {
+    title: { title: "Keeping trams on time" },
+    abstract: { abstract: "How a small tram team rebuilt its timetable." },
+    format: { format: "Workshop" },
+    track: { trackId: otherTrackId },
+    "speaker name": { proposedSpeakers: [{ ...speaker, name: "Ada M." }] },
+    "speaker email": {
+      proposedSpeakers: [{ ...speaker, email: "grace-harbour@example.com" }],
+    },
+    "another speaker": {
+      proposedSpeakers: [
+        speaker,
+        { name: "Grace Ito", email: "grace-harbour@example.com" },
+      ],
+    },
+    answer: { customAnswers: { notes: "No questions." } },
+    "no file": { fileAnswers: {} },
+    "file bytes": {
+      fileAnswers: { outline: await upload("outline.pdf", "%PDF-1.7 trams") },
+    },
+    "file name": {
+      fileAnswers: { outline: await upload("final.pdf", "%PDF-1.7 ferries") },
+    },
+    "unknown file": { fileAnswers: { outline: crypto.randomUUID() } },
+  };
+  const beforeChanges = await countProposalRows(cfpId, submitter.userId);
+  for (const [name, change] of Object.entries(changes)) {
+    expect(await submit(change), name).toEqual({
+      outcome: "different_request",
+      submissionId: receipt.id,
+    });
+  }
+  expect(await countProposalRows(cfpId, submitter.userId)).toEqual(
+    beforeChanges,
+  );
+
+  const separate = await submit({
+    ...changes.title,
+    clientDraftId: crypto.randomUUID(),
+    fileAnswers: {},
+  });
+  expect(separate.outcome).toBe("recorded");
+  expect(separate.id).not.toBe(receipt.id);
+});
+
+// Intent: approved QA problem C01. A tab opened for one account, or before accounts were checked,
+// never writes a proposal or file under whoever is signed in now.
+test("refuses a draft that names no account or another account", async () => {
+  const slug = "harbour-accounts";
+  const { cfpId, trackId } = await openHarbourCfp(slug);
+  const ada = await signIn("harbour-ada@example.com");
+  const bea = await signIn("harbour-bea@example.com");
+  const draft = { slug, cfpId, clientDraftId: crypto.randomUUID() };
+  const before = await countProposalRows(cfpId, bea.userId);
+
+  for (const draftOwnerUserId of [undefined, ada.userId]) {
+    const responses = [
+      await callTrpc(
+        "submissions.submit",
+        {
+          ...draft,
+          draftOwnerUserId,
+          title: "Keeping ferries on time",
+          abstract: "How a small harbour team rebuilt its timetable service.",
+          format: "Talk",
+          trackId,
+          proposedSpeakers: [
+            { name: "Ada Moreno", email: "harbour-ada@example.com" },
+          ],
+          customAnswers: {},
+        },
+        bea.cookie,
+      ),
+      await callTrpc(
+        "submissions.uploadFile",
+        {
+          ...draft,
+          draftOwnerUserId,
+          uploadId: crypto.randomUUID(),
+          fieldKey: "outline",
+          customAnswers: {},
+          fileName: "outline.pdf",
+          contentType: "application/pdf",
+          contentBase64: btoa("%PDF-1.7 ferries"),
+        },
+        bea.cookie,
+      ),
+    ];
+    expect(responses.map(({ status }) => status)).toEqual([412, 412]);
+  }
+  expect(await countProposalRows(cfpId, bea.userId)).toEqual(before);
+});

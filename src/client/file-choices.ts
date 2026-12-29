@@ -82,11 +82,11 @@ function restoreChoice(
   };
 }
 
-export function changeFileChoice(
-  draft: ProposalDraft,
+export function changeFileChoice<Draft extends ProposalDraft>(
+  draft: Draft,
   fieldKey: string,
   change: (current: FileChoice | undefined) => FileChoice | undefined,
-): ProposalDraft {
+): Draft {
   const fileChoices = draft.fileChoices ?? {};
   const before = fileChoices[fieldKey];
   const after = change(before);
@@ -105,11 +105,11 @@ export function changeFileChoice(
 }
 
 /** `stray` names stored files that no choice refers to any more. */
-export function restoreProposalFiles(
-  draft: ProposalDraft,
+export function restoreProposalFiles<Draft extends ProposalDraft>(
+  draft: Draft,
   stored: Record<string, LocalProposalFile>,
 ): {
-  draft: ProposalDraft;
+  draft: Draft;
   files: Record<string, LocalProposalFile>;
   stray: string[];
 } {
@@ -141,10 +141,11 @@ export function restoreProposalFiles(
 
 /**
  * Drafts saved before choices were recorded left no trace of a rejected or lost
- * file, so what is held is attached but never sent until the applicant looks.
+ * file, so what is held is attached. They open only by the applicant's own
+ * press, which is what keeps such a file from being sent unseen.
  */
-function adoptStoredFiles(
-  draft: ProposalDraft,
+function adoptStoredFiles<Draft extends ProposalDraft>(
+  draft: Draft,
   stored: Record<string, LocalProposalFile>,
 ) {
   const fileChoices: Record<string, FileChoice> = {};
@@ -152,18 +153,18 @@ function adoptStoredFiles(
     fileChoices[key] = confirmFile({ uploadId, fileName: "Uploaded file" });
   for (const [key, file] of Object.entries(stored))
     fileChoices[key] = confirmFile(file);
-  return { ...draft, submitAfterSignIn: false, fileChoices };
+  return { ...draft, fileChoices };
 }
 
 /**
  * Holds each file in the browser to the question it answers now. A draft can
  * hold a file the question never took, or no longer takes.
  */
-export function refuseMismatchedFiles(
+export function refuseMismatchedFiles<Draft extends ProposalDraft>(
   fields: CustomField[],
-  draft: ProposalDraft,
+  draft: Draft,
   files: Record<string, LocalProposalFile>,
-): ProposalDraft {
+): Draft {
   const fileChoices = { ...draft.fileChoices };
   for (const field of fields) {
     const choice = fileChoices[field.key];

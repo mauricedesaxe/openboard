@@ -5,7 +5,7 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { signIn } from "./support";
+import { signIn, signedInUserId } from "./support";
 
 test("refreshes the organizer average after saving a review", async ({
   page,
@@ -59,6 +59,7 @@ test("refreshes the organizer average after saving a review", async ({
       slug,
       cfpId: cfp.id,
       clientDraftId: crypto.randomUUID(),
+      draftOwnerUserId: await signedInUserId(page.request),
       title: "A proposal to review",
       abstract: "This proposal proves that review averages refresh in place.",
       format: "Talk",
@@ -74,6 +75,7 @@ test("refreshes the organizer average after saving a review", async ({
       slug,
       cfpId: cfp.id,
       clientDraftId: crypto.randomUUID(),
+      draftOwnerUserId: await signedInUserId(page.request),
       title: "A lower scored proposal",
       abstract: "This proposal gives the organizer a second average to sort.",
       format: "Talk",
@@ -89,6 +91,7 @@ test("refreshes the organizer average after saving a review", async ({
       slug,
       cfpId: cfp.id,
       clientDraftId: crypto.randomUUID(),
+      draftOwnerUserId: await signedInUserId(page.request),
       title: "An unscored proposal",
       abstract: "This proposal stays last whichever score direction is used.",
       format: "Talk",

@@ -5,7 +5,7 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { mutate, reviewVersions, signIn } from "./support";
+import { mutate, reviewVersions, signIn, signedInUserId } from "./support";
 
 test("manages readiness across overview, definitions, and assignments", async ({
   page,
@@ -242,6 +242,7 @@ async function createAcceptedProgramItem(
     slug,
     cfpId: cfp.id,
     clientDraftId: crypto.randomUUID(),
+    draftOwnerUserId: await signedInUserId(page.request),
     title: "Ready for delivery",
     abstract: "This accepted proposal supplies a real readiness target.",
     format: "Talk",

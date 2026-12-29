@@ -124,6 +124,13 @@ export function fileChoiceProblem(
   return field.required ? `Choose a file for ${field.label}.` : undefined;
 }
 
+export function problemMessage(
+  problem: FieldProblem | undefined,
+  controlId: string,
+): string | undefined {
+  return problem?.controlId === controlId ? problem.message : undefined;
+}
+
 export function useFocusProblem(problem: FieldProblem | undefined) {
   useEffect(() => {
     if (problem) document.getElementById(problem.controlId)?.focus();

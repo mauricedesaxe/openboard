@@ -50,6 +50,16 @@ async function submitSignInCode(
   await page.waitForLoadState("networkidle");
 }
 
+export async function signedInUserId(
+  request: APIRequestContext,
+): Promise<string> {
+  const response = await request.get("/api/auth/get-session");
+  // Better Auth answers null for a signed-out visitor and the user otherwise.
+  const session = (await response.json()) as { user: { id: string } } | null;
+  if (!session) throw new Error("Expected a signed-in session.");
+  return session.user.id;
+}
+
 export async function mutate(
   request: APIRequestContext,
   path: string,

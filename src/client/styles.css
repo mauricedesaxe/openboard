@@ -1799,6 +1799,9 @@ a {
   font-size: 12px;
   line-height: 1.5;
 }
+.invite-notice > :is(a, button) {
+  flex-shrink: 0;
+}
 .invite-notice-warning {
   color: #765500;
   background: rgba(217, 255, 86, 0.28);
@@ -2628,6 +2631,38 @@ a {
 }
 .submission-form form > .eyebrow {
   margin-bottom: 24px;
+}
+.submitter-account {
+  margin: 0 0 22px;
+  font-size: 13px;
+}
+.submitter-choice {
+  margin: 0 0 22px;
+  border: 1px solid var(--ink);
+  padding: 16px 18px 4px;
+}
+.submitter-choice legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.submitter-choice label:has(input[type="radio"]) {
+  margin-bottom: 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+}
+.submitter-choice small {
+  margin-top: 2px;
+  display: block;
+  font-size: 12px;
+}
+.submission-conflict {
+  margin-top: 22px;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 10px;
 }
 .submission-fields {
   margin: 0;
