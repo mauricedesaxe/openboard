@@ -25,6 +25,7 @@ import {
   type CommunicationRecipient,
 } from "../communications/repository";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   onboardingFormResponses,
   events,
@@ -411,7 +412,7 @@ export async function submitOnboardingForm(
   } catch (error: unknown) {
     return {
       ok: false,
-      error: String(error).includes("current_form_evidence_exists")
+      error: databaseErrorText(error).includes("current_form_evidence_exists")
         ? "current_evidence_exists"
         : "persistence_failed",
     };
@@ -578,7 +579,7 @@ export async function rejectTaskEvidence(
   } catch (error: unknown) {
     return {
       ok: false,
-      error: String(error).includes("UNIQUE constraint failed")
+      error: databaseErrorText(error).includes("UNIQUE constraint failed")
         ? "already_rejected"
         : "persistence_failed",
     };
@@ -1398,13 +1399,11 @@ function parseOnboardingFormFields(formSchemaJson: string | null) {
 }
 
 function isCurrentEvidenceConflict(error: unknown): boolean {
-  const message = String(error);
+  const message = databaseErrorText(error);
   return (
     message.includes("current_completion_evidence_exists") ||
     message.includes("current_file_evidence_exists") ||
     message.includes("stale_file_replacement") ||
-    message.includes("task_evidence_one_replacement_idx") ||
-    message.includes("task_evidence.replacement_for_evidence_id") ||
-    message.toLowerCase().includes("constraint")
+    message.includes("UNIQUE constraint failed")
   );
 }

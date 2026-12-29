@@ -24,6 +24,7 @@ import type { UserId } from "../../shared/events";
 import { renderTemplate } from "../communications/repository";
 import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   agendaDeliveryWork,
   agendaItems,
@@ -774,7 +775,7 @@ export async function publishAgenda(
       finalizationStatement,
     ]);
   } catch (error: unknown) {
-    if (String(error).includes("stale_agenda_publication")) {
+    if (databaseErrorText(error).includes("stale_agenda_publication")) {
       return { ok: false, error: "agenda_changed" };
     }
     reportOperationalFailure(
@@ -1231,11 +1232,8 @@ function agendaCommunicationPurpose(
 }
 
 function agendaItemPersistenceError(error: unknown): AgendaWriteError {
-  const message = String(error);
-  if (
-    message.includes("UNIQUE constraint failed") ||
-    message.includes("agenda_items.program_item_id")
-  ) {
+  const message = databaseErrorText(error);
+  if (message.includes("UNIQUE constraint failed")) {
     return "program_item_unavailable";
   }
   if (message.includes("invalid_agenda_item_scope")) {

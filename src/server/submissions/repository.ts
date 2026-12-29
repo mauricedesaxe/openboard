@@ -34,6 +34,7 @@ import {
 } from "../communications/repository";
 import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   cfps,
   communications,
@@ -264,7 +265,7 @@ export async function submitProposal(
         .where(and(eq(cfps.id, input.cfpId), isNull(cfps.structureLockedAt))),
     ]);
   } catch (error: unknown) {
-    if (String(error).includes("stale_cfp")) {
+    if (databaseErrorText(error).includes("stale_cfp")) {
       const latest = await validateProposal(
         database,
         input.slug,
@@ -273,7 +274,7 @@ export async function submitProposal(
       );
       return latest.ok ? { ok: false, error: "cfp_changed" } : latest;
     }
-    if (String(error).includes("UNIQUE constraint failed")) {
+    if (databaseErrorText(error).includes("UNIQUE constraint failed")) {
       const [raced] = await database
         .select({ id: submissions.id })
         .from(submissions)
@@ -710,7 +711,7 @@ export async function updateOwnSubmission(
       return { ok: false, error: "submission_closed" };
     }
   } catch (error: unknown) {
-    if (String(error).includes("submission_closed")) {
+    if (databaseErrorText(error).includes("submission_closed")) {
       const latest = await findSubmissionWriteState(
         database,
         ownerUserId,

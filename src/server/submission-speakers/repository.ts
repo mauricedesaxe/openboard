@@ -4,6 +4,7 @@ import type { InvitationId } from "../../shared/event-team";
 import type { UserId } from "../../shared/events";
 import type { SubmissionSpeakerId } from "../../shared/submissions";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import {
   cfps,
   decisions,
@@ -440,7 +441,7 @@ export async function removeSubmissionSpeaker(
       ? { ok: true, value: { removed: true } }
       : { ok: false, error: "not_found" };
   } catch (error: unknown) {
-    return String(error).includes("last_submission_speaker")
+    return databaseErrorText(error).includes("last_submission_speaker")
       ? { ok: false, error: "last_speaker" }
       : { ok: false, error: "persistence_failed" };
   }

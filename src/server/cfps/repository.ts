@@ -16,6 +16,7 @@ import {
 } from "../../shared/date-time";
 import type { Event, UserId } from "../../shared/events";
 import type { Database } from "../database/client";
+import { databaseErrorText } from "../database/errors";
 import { cfps, events, reviewRounds, tracks } from "../database/schema";
 import { findEventForOrganizer } from "../events/repository";
 import { eventChangedSince, eventIsAtRevision } from "../events/revision";
@@ -125,7 +126,7 @@ export async function createDraftCfp(
       }),
     ]);
   } catch (error: unknown) {
-    if (String(error).includes("UNIQUE constraint failed")) {
+    if (databaseErrorText(error).includes("UNIQUE constraint failed")) {
       return { ok: false, error: "already_draft" };
     }
     return { ok: false, error: "persistence_failed" };
@@ -345,7 +346,7 @@ export async function saveAndOpenCfp(
       };
     }
   } catch (error: unknown) {
-    if (String(error).includes("UNIQUE constraint failed")) {
+    if (databaseErrorText(error).includes("UNIQUE constraint failed")) {
       return { ok: false, error: "already_open" };
     }
     return { ok: false, error: "persistence_failed" };
