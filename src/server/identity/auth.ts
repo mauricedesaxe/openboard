@@ -1,20 +1,62 @@
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware, getIp } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins";
 import { eq } from "drizzle-orm";
+import { z } from "zod";
 
+import { AUTHENTICATION_RATE_LIMITED } from "../../shared/authentication";
 import type { AppConfig } from "../config";
 import type { Database } from "../database/client";
 import { schema, verification } from "../database/schema";
 import { sendConfiguredEmail } from "../email/transport";
 import { reportOperationalFailure } from "../observability";
 
+import {
+  reserveAuthenticationAttempt,
+  type AuthenticationAction,
+} from "./sign-in-limits";
+
 const capturedCodes = new Map<string, string>();
+
+const LIMITED_ACTIONS: Partial<Record<string, AuthenticationAction>> = {
+  "/email-otp/send-verification-otp": "send-code",
+  "/sign-in/email-otp": "verify-code",
+};
+const limitedBodySchema = z.object({ email: z.string() });
 
 type AuthDependencies = {
   config: AppConfig;
   database: Database;
 };
+
+function limitAuthentication({ config, database }: AuthDependencies) {
+  return createAuthMiddleware(async (context) => {
+    const action = LIMITED_ACTIONS[context.path];
+    if (!action) return;
+    const body = limitedBodySchema.safeParse(context.body);
+    const outcome = await reserveAuthenticationAttempt(database, {
+      action,
+      keySecret: config.authSecret,
+      network:
+        (context.request && getIp(context.request, context.context.options)) ||
+        "unknown",
+      now: Date.now(),
+      recipient: body.success ? normalizeEmail(body.data.email) : "",
+    });
+    if (outcome.allowed) return;
+    throw new APIError(
+      "TOO_MANY_REQUESTS",
+      {
+        code: AUTHENTICATION_RATE_LIMITED,
+        limit: outcome.limit,
+        message: "Too many requests. Please try again later.",
+        retryAfterSeconds: outcome.retryAfterSeconds,
+      },
+      { "Retry-After": String(outcome.retryAfterSeconds) },
+    );
+  });
+}
 
 export function createAuth({ config, database }: AuthDependencies) {
   let deliveryFailure: unknown;
@@ -39,12 +81,18 @@ export function createAuth({ config, database }: AuthDependencies) {
     rateLimit: {
       customRules: {
         "/get-session": false,
+        // Better Auth can only count by network. hooks.before counts these two
+        // by network and by recipient, so counting here too would refuse
+        // distinct people who share an address.
+        "/email-otp/send-verification-otp": false,
+        "/sign-in/email-otp": false,
       },
       enabled: true,
       max: 10,
       storage: "database",
       window: 60,
     },
+    hooks: { before: limitAuthentication({ config, database }) },
     plugins: [
       emailOTP({
         allowedAttempts: 5,
