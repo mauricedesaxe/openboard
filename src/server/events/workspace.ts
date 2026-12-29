@@ -153,7 +153,9 @@ function cfpAttention(
       deadline,
     ),
   ];
+  // After the event no deadline is accepted, so no call can be created or opened.
   if (!cfp?.open) {
+    if (eventHasEnded(event, now)) return [];
     if (!cfp?.draft) {
       return item(
         "warning",

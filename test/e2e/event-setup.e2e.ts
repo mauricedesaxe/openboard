@@ -45,7 +45,10 @@ for (const zone of [
     await page.reload();
     await expect(field).toHaveValue(zone.older);
 
-    await field.fill(zone.search);
+    // Typed by hand, because fill would clear the old name even if a click did not.
+    await field.click();
+    await page.keyboard.type(zone.search);
+    await expect(field).toHaveValue(zone.search);
     await page.getByRole("option", { name: zone.device }).click();
     await expect(field).toHaveValue(zone.device);
     await save(page);
@@ -97,7 +100,13 @@ test("moves an event and its proposal deadline together", async ({
   await page.getByRole("button", { name: "Save event settings" }).click();
   await expect(page.getByRole("alert")).toContainText("Browser call");
 
+  // Intent: a corrected deadline must not look like one that is still wrong.
+  const warning = page.getByText("Choose a future deadline on or before");
+  await deadline.fill("2035-01-12T00:00");
+  await expect(warning).toBeVisible();
   await deadline.fill("2035-01-11T23:59");
+  await expect(warning).toBeHidden();
+  await expect(page.getByRole("alert")).toBeHidden();
   await save(page);
   await page.goto(`/events/${slug}/cfp/manage`);
   await expect(page.getByLabel("Deadline")).toHaveValue("2035-01-11T23:59");

@@ -41,10 +41,12 @@ export function TimezoneField({
         id={id}
         onBlur={picker.leave}
         onChange={(event) => picker.search(event.target.value)}
-        onClick={() => {
-          if (!open) picker.show();
+        onClick={(event) => {
+          if (open) return;
+          // On focus is too early: WebKit drops that selection on mouse up.
+          event.currentTarget.select();
+          picker.show();
         }}
-        onFocus={(event) => event.target.select()}
         onKeyDown={picker.handleKey}
         placeholder="Search by city, such as Kolkata"
         role="combobox"

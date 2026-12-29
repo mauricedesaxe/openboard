@@ -10,6 +10,7 @@ import { TimezoneField } from "./TimezoneField";
 import { formatDeadline } from "./event-format";
 import {
   callsAffectedBySettings,
+  repairedDeadline,
   repairedDeadlineValue,
   settingsToSave,
   type ProposalCall,
@@ -92,6 +93,7 @@ export function EventSettingsForm({ event }: { event: SettingsEvent }) {
   const error = validationError ?? mutation.error?.message;
 
   function update(change: Partial<EventSettingsInput>) {
+    setValidationError(undefined);
     setInput((current) => ({ ...current, ...change }));
   }
 
@@ -119,19 +121,31 @@ export function EventSettingsForm({ event }: { event: SettingsEvent }) {
           onChange={update}
           shownInNewZone={shownInNewZone}
         />
-        {stranded.map((call) => (
-          <DeadlineRepairField
-            call={call}
-            disabled={mutation.isPending}
-            endsOn={input.endsOn}
-            key={call.id}
-            onChange={(value) =>
-              setRepairs((current) => ({ ...current, [call.id]: value }))
-            }
-            timezone={input.timezone}
-            value={repairedDeadlineValue(call, repairs, input.timezone)}
-          />
-        ))}
+        {stranded.map((call) => {
+          const value = repairedDeadlineValue(call, repairs, input.timezone);
+          return (
+            <DeadlineRepairField
+              call={call}
+              disabled={mutation.isPending}
+              endsOn={input.endsOn}
+              key={call.id}
+              onChange={(typed) => {
+                setValidationError(undefined);
+                setRepairs((current) => ({ ...current, [call.id]: typed }));
+              }}
+              repaired={
+                repairedDeadline({
+                  current: event,
+                  proposed: input,
+                  localDateTime: value,
+                  now: openedAt,
+                }) !== undefined
+              }
+              timezone={input.timezone}
+              value={value}
+            />
+          );
+        })}
         {error && (
           <p className="form-error" role="alert">
             {error}
@@ -236,6 +250,7 @@ function DeadlineRepairField({
   disabled,
   endsOn,
   onChange,
+  repaired,
   timezone,
   value,
 }: {
@@ -243,6 +258,7 @@ function DeadlineRepairField({
   disabled: boolean;
   endsOn: string;
   onChange: (value: string) => void;
+  repaired: boolean;
   timezone: string;
   value: string;
 }) {
@@ -260,10 +276,12 @@ function DeadlineRepairField({
         type="datetime-local"
         value={value}
       />
-      <span className="form-warning" role="status">
-        This call would close after the event’s new last day. Choose an earlier
-        deadline to save both changes together.
-      </span>
+      {!repaired && (
+        <span className="form-warning" role="status">
+          Choose a future deadline on or before the event’s new last day. Both
+          changes save together.
+        </span>
+      )}
     </Field>
   );
 }

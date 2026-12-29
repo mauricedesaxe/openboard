@@ -17,28 +17,41 @@ const homeSchema = z.object({
 });
 
 describe("event Home", () => {
-  // Intent: a passed deadline cannot be moved once the event is over, so Home
-  // must not ask for it.
-  test("asks nothing about a closed CFP after the event", async () => {
+  // Intent: no deadline can be saved once the event is over, so Home must not ask
+  // for a call to be created, opened or moved.
+  test("asks nothing about the CFP after the event", async () => {
     const owner = await signIn("home-ended-owner@example.com");
     const slug = "home-ended-event";
     await createEvent(owner.cookie, slug);
     const event = await eventId(slug);
-    await testEnvironment.DB.batch([
-      testEnvironment.DB.prepare(
-        "UPDATE events SET starts_on = '2020-02-01', ends_on = '2020-02-02' WHERE id = ?",
-      ).bind(event),
-      testEnvironment.DB.prepare(
-        `INSERT INTO cfps
-         (id, event_id, name, deadline, status, formats_json,
-          custom_fields_json, created_at, updated_at)
-         VALUES (?, ?, 'Ended CFP', '2020-01-01T00:00:00Z', 'open',
-                 '["Talk"]', '[]', 0, 0)`,
-      ).bind(crypto.randomUUID(), event),
-    ]);
+    const asksAboutCfp = async () =>
+      (await readHome(owner.cookie, slug)).attention.some(
+        ({ key }) => key === "cfp",
+      );
+    expect(await asksAboutCfp()).toBe(true);
 
-    const workspace = await readHome(owner.cookie, slug);
-    expect(workspace.attention.map(({ key }) => key)).not.toContain("cfp");
+    await testEnvironment.DB.prepare(
+      "UPDATE events SET starts_on = '2020-02-01', ends_on = '2020-02-02' WHERE id = ?",
+    )
+      .bind(event)
+      .run();
+    const asked = { "no call": await asksAboutCfp() };
+    for (const status of ["draft", "open"]) {
+      await testEnvironment.DB.batch([
+        testEnvironment.DB.prepare("DELETE FROM cfps WHERE event_id = ?").bind(
+          event,
+        ),
+        testEnvironment.DB.prepare(
+          `INSERT INTO cfps
+           (id, event_id, name, deadline, status, formats_json,
+            custom_fields_json, created_at, updated_at)
+           VALUES (?, ?, 'Ended CFP', '2020-01-01T00:00:00Z', ?,
+                   '["Talk"]', '[]', 0, 0)`,
+        ).bind(crypto.randomUUID(), event, status),
+      ]);
+      Object.assign(asked, { [status]: await asksAboutCfp() });
+    }
+    expect(asked).toEqual({ "no call": false, draft: false, open: false });
   });
 
   // Intent: one owner holding two roles was counted as three people.

@@ -31,7 +31,8 @@ export function pastEventDateChange(input: {
 
 /**
  * Whether a date or zone change would leave a call open past the event's last day.
- * A call that already closed, or a mismatch the change did not cause, never blocks it.
+ * A call that already closed never blocks it. Nor does an existing mismatch, as long
+ * as the edit leaves the last day and zone alone.
  */
 export function eventChangeStrandsDeadline(input: {
   current: EventDates;

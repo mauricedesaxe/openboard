@@ -257,6 +257,12 @@ const olderNames: Record<string, string> = {
 
 export const timezones: readonly string[] = ["UTC", ...currentNames];
 
+// "Etc/GMT+2" is two hours behind UTC, the reverse of how people write GMT+2, so
+// these names are accepted but never suggested.
+const searchableTimezones = timezones.filter(
+  (name) => !/^Etc\/GMT[+-]/.test(name),
+);
+
 const currentNameByKey = new Map(
   timezones.map((name) => [timezoneKey(name), name]),
 );
@@ -293,7 +299,7 @@ export function searchTimezones(
   text: string,
 ): Array<{ name: string; olderName?: string }> {
   const query = timezoneKey(text);
-  return timezones.flatMap((name) => {
+  return searchableTimezones.flatMap((name) => {
     if (timezoneKey(name).includes(query)) return [{ name }];
     const olderName = Object.keys(olderNames).find(
       (candidate) =>

@@ -51,6 +51,33 @@ export function repairedDeadlineValue(
   );
 }
 
+/** The typed deadline as an instant, or undefined while it cannot be saved. */
+export function repairedDeadline(input: {
+  current: EventDates;
+  proposed: EventDates;
+  localDateTime: string;
+  now: Date;
+}): string | undefined {
+  const { current, proposed, localDateTime, now } = input;
+  const resolution = resolveEventLocalDateTime({
+    localDateTime,
+    timezone: proposed.timezone,
+  });
+  if (
+    resolution.status !== "resolved" ||
+    new Date(resolution.iso) <= now ||
+    eventChangeStrandsDeadline({
+      current,
+      proposed,
+      deadline: resolution.iso,
+      now,
+    })
+  ) {
+    return undefined;
+  }
+  return resolution.iso;
+}
+
 /** Checks the whole form, so nothing is sent until dates and deadlines agree. */
 export function settingsToSave(input: {
   current: EventDates;
@@ -62,20 +89,13 @@ export function settingsToSave(input: {
   const { current, proposed, stranded, repairs, now } = input;
   const cfpDeadlines: NonNullable<EventSettingsInput["cfpDeadlines"]> = [];
   for (const call of stranded) {
-    const resolution = resolveEventLocalDateTime({
-      localDateTime: repairs[call.id] ?? "",
-      timezone: proposed.timezone,
+    const deadline = repairedDeadline({
+      current,
+      proposed,
+      localDateTime: repairedDeadlineValue(call, repairs, proposed.timezone),
+      now,
     });
-    if (
-      resolution.status !== "resolved" ||
-      new Date(resolution.iso) <= now ||
-      eventChangeStrandsDeadline({
-        current,
-        proposed,
-        deadline: resolution.iso,
-        now,
-      })
-    ) {
+    if (!deadline) {
       return {
         ok: false,
         problem: `Choose a deadline for “${call.name}” that is in the future and on or before the event end date.`,
@@ -84,7 +104,7 @@ export function settingsToSave(input: {
     cfpDeadlines.push({
       cfpId: call.id,
       expectedDeadline: call.deadline,
-      deadline: resolution.iso,
+      deadline,
     });
   }
 

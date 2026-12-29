@@ -120,6 +120,14 @@ describe("event timezone names", () => {
     expect(matchTimezoneName("Atlantis/Capital")).toBeUndefined();
   });
 
+  // Intent: Etc/GMT+2 is two hours behind UTC, so suggesting it for "GMT+2"
+  // would set the event four hours off.
+  test("accepts reversed GMT offset names but never suggests them", () => {
+    expect(searchTimezones("GMT+2")).toEqual([]);
+    expect(searchTimezones("etc/gmt-14")).toEqual([]);
+    expect(matchTimezoneName("Etc/GMT+2")).toBe("Etc/GMT+2");
+  });
+
   test("refuses an unknown name instead of storing UTC", async () => {
     const owner = await signIn("zone-unknown-owner@example.com");
     const response = await callTrpc(
