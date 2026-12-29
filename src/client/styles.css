@@ -11,6 +11,13 @@
   --orange: #ed6a3a;
   --danger: #a22d18;
   --line: rgba(27, 39, 36, 0.22);
+  --report-trigger-bottom: 20px;
+  --report-trigger-height: 36px;
+  /* Bars pinned to the window's bottom edge rest above the fixed report trigger. The last term
+     covers the bar's own 7px shadow and leaves a visible gap. */
+  --pinned-bar-bottom: calc(
+    var(--report-trigger-bottom) + var(--report-trigger-height) + 19px
+  );
 }
 
 * {
@@ -34,8 +41,9 @@ a {
 .problem-report-trigger {
   position: fixed;
   right: 24px;
-  bottom: 20px;
+  bottom: var(--report-trigger-bottom);
   z-index: 30;
+  min-height: var(--report-trigger-height);
   border: 1px solid var(--ink);
   padding: 10px 14px;
   background: var(--paper);
@@ -44,6 +52,7 @@ a {
   cursor: pointer;
   font: 500 11px "DM Mono";
   text-transform: uppercase;
+  white-space: nowrap;
 }
 .problem-report-backdrop {
   position: fixed;
@@ -147,9 +156,11 @@ a {
 }
 
 @media (max-width: 600px) {
+  :root {
+    --report-trigger-bottom: 14px;
+  }
   .problem-report-trigger {
     right: 14px;
-    bottom: 14px;
   }
   .problem-report-backdrop {
     align-items: end;
@@ -160,6 +171,19 @@ a {
     max-height: 92vh;
     overflow-y: auto;
     box-shadow: 0 -8px 0 var(--acid);
+  }
+}
+/* A sticky bar cannot rise above the top of its page's content. At 320px wide, with the refused
+   publication alert showing, the bar and a fixed trigger need 519px of height; the limit leaves
+   room for one more line. Below it the trigger follows the page content instead. */
+@media (max-height: 540px) {
+  :root:has(.publication-bar, .agenda-undo) {
+    --pinned-bar-bottom: 18px;
+  }
+  :root:has(.publication-bar, .agenda-undo) .problem-report-trigger {
+    position: static;
+    display: block;
+    margin: 0 24px 24px auto;
   }
 }
 
@@ -1094,7 +1118,7 @@ a {
 .agenda-undo {
   position: sticky;
   z-index: 20;
-  bottom: 18px;
+  bottom: var(--pinned-bar-bottom);
   justify-content: center;
   background: var(--acid);
   border-color: var(--ink);
@@ -2064,7 +2088,7 @@ a {
 }
 .publication-bar {
   position: sticky;
-  bottom: 18px;
+  bottom: var(--pinned-bar-bottom);
   z-index: 2;
   margin-top: 28px;
   padding: 22px 26px;
@@ -2075,6 +2099,17 @@ a {
   border: 1px solid var(--ink);
   background: var(--acid);
   box-shadow: 7px 7px 0 var(--ink);
+}
+/* Hides the row controls scrolling between the bar's shadow and the window's edge, and takes their
+   clicks, so the report trigger there never sits on one of them. */
+.publication-bar::after {
+  content: "";
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -1px;
+  left: -1px;
+  height: calc(var(--pinned-bar-bottom) - 7px);
+  background: var(--paper);
 }
 .publication-bar strong {
   display: block;
