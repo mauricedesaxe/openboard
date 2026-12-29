@@ -1,5 +1,5 @@
 /** D1 refuses a statement with more bound parameters than this. */
-export const maxBoundParameters = 100;
+const maxBoundParameters = 100;
 
 type BoundStatement = { toSQL(): { params: unknown[] } };
 

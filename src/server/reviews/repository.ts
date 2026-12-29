@@ -645,10 +645,7 @@ export async function reopenReviewRound(
             inArray(decisions.status, ["accept_queued", "decline_queued"]),
             inArray(
               decisions.submissionId,
-              database
-                .select({ id: submissions.id })
-                .from(submissions)
-                .where(eq(submissions.cfpId, round.cfpId)),
+              submissionIdsForCfp(database, round.cfpId),
             ),
           ),
         ),
