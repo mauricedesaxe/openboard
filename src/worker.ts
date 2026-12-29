@@ -27,7 +27,8 @@ import { sendAgendaCalendarDelivery } from "./server/published-schedule/transpor
 import { repairDecisionCommunicationRecords } from "./server/reviews/repository";
 import { findSpeakerHeadshot } from "./server/speaker-profiles/repository";
 import { findAccessibleSubmissionFile } from "./server/submissions/repository";
-import { appRouter, createTrpcContext } from "./server/trpc";
+import { appRouter } from "./server/trpc";
+import { createTrpcContext } from "./server/trpc-setup";
 import type { UserId } from "./shared/events";
 import { storedFileIdSchema } from "./shared/files";
 

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 
 import {
   publishedScheduleSchema,
@@ -34,6 +34,10 @@ export async function findPublishedSchedule(
     .limit(1);
   if (!publication) return undefined;
 
+  const listed = and(
+    eq(publishedAgendaItems.publicationId, publication.id),
+    eq(publishedAgendaItems.canceled, false),
+  );
   const items = await database
     .select({
       id: publishedAgendaItems.agendaItemId,
@@ -54,42 +58,35 @@ export async function findPublishedSchedule(
       calendarSequence: publishedAgendaItems.calendarSequence,
     })
     .from(publishedAgendaItems)
-    .where(
-      and(
-        eq(publishedAgendaItems.publicationId, publication.id),
-        eq(publishedAgendaItems.canceled, false),
-      ),
-    )
+    .where(listed)
     .orderBy(
       asc(publishedAgendaItems.startsAt),
       asc(publishedAgendaItems.roomPosition),
       asc(publishedAgendaItems.title),
       asc(publishedAgendaItems.agendaItemId),
     );
-  const speakers =
-    items.length === 0
-      ? []
-      : await database
-          .select({
-            publishedAgendaItemId:
-              publishedAgendaSpeakers.publishedAgendaItemId,
-            id: publishedAgendaSpeakers.submissionSpeakerId,
-            displayName: publishedAgendaSpeakers.displayName,
-            bio: publishedAgendaSpeakers.bio,
-            headshotUrl: publishedAgendaSpeakers.headshotUrl,
-            position: publishedAgendaSpeakers.position,
-          })
-          .from(publishedAgendaSpeakers)
-          .where(
-            inArray(
-              publishedAgendaSpeakers.publishedAgendaItemId,
-              items.map((item) => item.snapshotId),
-            ),
-          )
-          .orderBy(
-            asc(publishedAgendaSpeakers.position),
-            asc(publishedAgendaSpeakers.submissionSpeakerId),
-          );
+  const speakers = await database
+    .select({
+      publishedAgendaItemId: publishedAgendaSpeakers.publishedAgendaItemId,
+      id: publishedAgendaSpeakers.submissionSpeakerId,
+      displayName: publishedAgendaSpeakers.displayName,
+      bio: publishedAgendaSpeakers.bio,
+      headshotUrl: publishedAgendaSpeakers.headshotUrl,
+      position: publishedAgendaSpeakers.position,
+    })
+    .from(publishedAgendaSpeakers)
+    .innerJoin(
+      publishedAgendaItems,
+      eq(
+        publishedAgendaItems.id,
+        publishedAgendaSpeakers.publishedAgendaItemId,
+      ),
+    )
+    .where(listed)
+    .orderBy(
+      asc(publishedAgendaSpeakers.position),
+      asc(publishedAgendaSpeakers.submissionSpeakerId),
+    );
 
   const tracks = uniqueOptions(
     items.flatMap((item) =>

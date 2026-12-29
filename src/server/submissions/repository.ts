@@ -32,6 +32,7 @@ import {
   communicationInsertStatements,
   prepareCommunication,
 } from "../communications/repository";
+import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
 import {
   cfps,
@@ -214,14 +215,13 @@ export async function submitProposal(
         createdAt: now,
         updatedAt: now,
       }),
-      database.insert(submissionSpeakers).values(speakerRows),
-      ...(invitationAttempts.length > 0
-        ? [
-            database
-              .insert(submissionSpeakerInvitations)
-              .values(invitationAttempts.map((attempt) => attempt.values)),
-          ]
-        : []),
+      ...boundedStatements(speakerRows, (rows) =>
+        database.insert(submissionSpeakers).values(rows),
+      ),
+      ...boundedStatements(
+        invitationAttempts.map((attempt) => attempt.values),
+        (rows) => database.insert(submissionSpeakerInvitations).values(rows),
+      ),
       database.insert(formResponses).values({
         id: formResponseId,
         cfpId: input.cfpId,
@@ -231,19 +231,16 @@ export async function submitProposal(
         createdAt: now,
         updatedAt: now,
       }),
-      ...(validated.attachments.length > 0
-        ? [
-            database.insert(formResponseAttachments).values(
-              validated.attachments.map((attachment) => ({
-                id: crypto.randomUUID(),
-                formResponseId,
-                fieldKey: attachment.fieldKey,
-                storedFileId: attachment.storedFileId,
-                createdAt: now,
-              })),
-            ),
-          ]
-        : []),
+      ...boundedStatements(
+        validated.attachments.map((attachment) => ({
+          id: crypto.randomUUID(),
+          formResponseId,
+          fieldKey: attachment.fieldKey,
+          storedFileId: attachment.storedFileId,
+          createdAt: now,
+        })),
+        (rows) => database.insert(formResponseAttachments).values(rows),
+      ),
       database
         .delete(submissionFileUploads)
         .where(
@@ -379,6 +376,10 @@ export async function findAccessibleSubmission(
     .limit(1);
   const fileAnswers = await listFormResponseFiles(database, submissionId);
 
+  const currentSpeakers = and(
+    eq(submissionSpeakers.submissionId, submissionId),
+    isNull(submissionSpeakers.removedAt),
+  );
   const speakers = await database
     .select({
       id: submissionSpeakers.id,
@@ -387,31 +388,26 @@ export async function findAccessibleSubmission(
       claimedUserId: submissionSpeakers.claimedUserId,
     })
     .from(submissionSpeakers)
-    .where(
-      and(
-        eq(submissionSpeakers.submissionId, submissionId),
-        isNull(submissionSpeakers.removedAt),
+    .where(currentSpeakers)
+    .orderBy(submissionSpeakers.position);
+  const invitationHistory = await database
+    .select({
+      id: submissionSpeakerInvitations.id,
+      speakerId: submissionSpeakerInvitations.submissionSpeakerId,
+      status: submissionSpeakerInvitations.status,
+      expiresAt: submissionSpeakerInvitations.expiresAt,
+      createdAt: submissionSpeakerInvitations.createdAt,
+    })
+    .from(submissionSpeakerInvitations)
+    .innerJoin(
+      submissionSpeakers,
+      eq(
+        submissionSpeakers.id,
+        submissionSpeakerInvitations.submissionSpeakerId,
       ),
     )
-    .orderBy(submissionSpeakers.position);
-  const invitationHistory = speakers.length
-    ? await database
-        .select({
-          id: submissionSpeakerInvitations.id,
-          speakerId: submissionSpeakerInvitations.submissionSpeakerId,
-          status: submissionSpeakerInvitations.status,
-          expiresAt: submissionSpeakerInvitations.expiresAt,
-          createdAt: submissionSpeakerInvitations.createdAt,
-        })
-        .from(submissionSpeakerInvitations)
-        .where(
-          inArray(
-            submissionSpeakerInvitations.submissionSpeakerId,
-            speakers.map((speaker) => speaker.id),
-          ),
-        )
-        .orderBy(desc(submissionSpeakerInvitations.createdAt))
-    : [];
+    .where(currentSpeakers)
+    .orderBy(desc(submissionSpeakerInvitations.createdAt));
   const latestInvitationBySpeaker = new Map<
     string,
     (typeof invitationHistory)[number]
@@ -672,19 +668,16 @@ export async function updateOwnSubmission(
               .where(eq(formResponses.submissionId, submissionId)),
           ),
         ),
-      ...(validated.attachments.length > 0
-        ? [
-            database.insert(formResponseAttachments).values(
-              validated.attachments.map((attachment) => ({
-                id: crypto.randomUUID(),
-                formResponseId: current.formResponseId,
-                fieldKey: attachment.fieldKey,
-                storedFileId: attachment.storedFileId,
-                createdAt: now,
-              })),
-            ),
-          ]
-        : []),
+      ...boundedStatements(
+        validated.attachments.map((attachment) => ({
+          id: crypto.randomUUID(),
+          formResponseId: current.formResponseId,
+          fieldKey: attachment.fieldKey,
+          storedFileId: attachment.storedFileId,
+          createdAt: now,
+        })),
+        (rows) => database.insert(formResponseAttachments).values(rows),
+      ),
       database
         .delete(submissionFileUploads)
         .where(

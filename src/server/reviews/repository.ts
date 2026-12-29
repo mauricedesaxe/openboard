@@ -8,6 +8,8 @@ import {
   notExists,
   notInArray,
   sql,
+  type SQL,
+  type SQLWrapper,
 } from "drizzle-orm";
 
 import type { UserId } from "../../shared/events";
@@ -21,6 +23,7 @@ import {
   prepareCommunication,
   type CommunicationRecipient,
 } from "../communications/repository";
+import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
 import {
   cfps,
@@ -129,7 +132,7 @@ export async function getOrganizerReviewBoard(
     .orderBy(asc(user.name));
   const fileRows = await listSubmissionFiles(
     database,
-    submissionRows.map(({ id }) => id),
+    submissionIdsForCfp(database, round.cfpId),
   );
 
   return {
@@ -199,6 +202,14 @@ export async function listOwnReviewAssignments(
   slug: string,
   reviewRoundId?: string,
 ) {
+  const assigned = and(
+    eq(events.slug, slug),
+    eq(reviewerAssignments.reviewerUserId, userId),
+    reviewRoundId
+      ? eq(reviewerAssignments.reviewRoundId, reviewRoundId)
+      : undefined,
+    isNull(reviewerAssignments.revokedAt),
+  );
   const rows = await database
     .select({
       assignmentId: reviewerAssignments.id,
@@ -237,21 +248,11 @@ export async function listOwnReviewAssignments(
       ),
     )
     .leftJoin(reviews, eq(reviews.assignmentId, reviewerAssignments.id))
-    .where(
-      and(
-        eq(events.slug, slug),
-        eq(reviewerAssignments.reviewerUserId, userId),
-        reviewRoundId
-          ? eq(reviewerAssignments.reviewRoundId, reviewRoundId)
-          : undefined,
-        isNull(reviewerAssignments.revokedAt),
-        eq(submissions.status, "active"),
-      ),
-    )
+    .where(and(assigned, eq(submissions.status, "active")))
     .orderBy(asc(submissions.title));
   const files = await listSubmissionFiles(
     database,
-    rows.map(({ submissionId }) => submissionId),
+    assignedSubmissionIds(database, assigned),
   );
   return rows.map((row) => ({
     assignmentId: row.assignmentId,
@@ -273,11 +274,25 @@ export async function listOwnReviewAssignments(
   }));
 }
 
+function submissionIdsForCfp(database: Database, cfpId: string) {
+  return database
+    .select({ id: submissions.id })
+    .from(submissions)
+    .where(eq(submissions.cfpId, cfpId));
+}
+
+function assignedSubmissionIds(database: Database, assigned: SQL | undefined) {
+  return database
+    .select({ id: reviewerAssignments.submissionId })
+    .from(reviewerAssignments)
+    .innerJoin(events, eq(events.id, reviewerAssignments.eventId))
+    .where(assigned);
+}
+
 async function listSubmissionFiles(
   database: Database,
-  submissionIds: string[],
+  submissionIds: SQLWrapper,
 ) {
-  if (submissionIds.length === 0) return [];
   return database
     .select({
       submissionId: formResponses.submissionId,
@@ -630,10 +645,7 @@ export async function reopenReviewRound(
             inArray(decisions.status, ["accept_queued", "decline_queued"]),
             inArray(
               decisions.submissionId,
-              database
-                .select({ id: submissions.id })
-                .from(submissions)
-                .where(eq(submissions.cfpId, round.cfpId)),
+              submissionIdsForCfp(database, round.cfpId),
             ),
           ),
         ),
@@ -704,9 +716,6 @@ export async function publishDecisions(
   if (!round || round.status !== "closed") {
     return { ok: false, error: "round_not_closed" };
   }
-  const selectedIds = input.selections.map(
-    (selection) => selection.submissionId,
-  );
   const selectedRows = await database
     .select({
       decisionId: decisions.id,
@@ -723,7 +732,8 @@ export async function publishDecisions(
     .innerJoin(events, eq(events.id, submissions.eventId))
     .where(
       and(
-        inArray(submissions.id, selectedIds),
+        // One JSON parameter carries every id, whatever the selection's size.
+        sql`${submissions.id} IN (SELECT value FROM json_each(${JSON.stringify(input.selections.map(({ submissionId }) => submissionId))}))`,
         eq(submissions.eventId, event.id),
         eq(submissions.cfpId, round.cfpId),
       ),
@@ -781,7 +791,7 @@ export async function publishDecisions(
         publishedByUserId: actorUserId,
         createdAt: now,
       }),
-      database.insert(decisionPublicationItems).values(
+      ...boundedStatements(
         selections.map((selection) => ({
           id: selection.publicationItemId,
           publicationId,
@@ -789,6 +799,7 @@ export async function publishDecisions(
           outcome: selection.outcome,
           expectedRevision: selection.expectedRevision,
         })),
+        (rows) => database.insert(decisionPublicationItems).values(rows),
       ),
       ...selections.map((selection) =>
         database
@@ -973,11 +984,12 @@ async function prepareDecisionCommunicationRecords(
         .select({
           id: submissionSpeakers.id,
           invitationId: submissionSpeakerInvitations.id,
-          claimedUserId: submissionSpeakers.claimedUserId,
+          claimed: { id: user.id, email: user.email, name: user.name },
           invitedEmail: submissionSpeakers.invitedEmail,
           invitedName: submissionSpeakers.invitedName,
         })
         .from(submissionSpeakers)
+        .leftJoin(user, eq(user.id, submissionSpeakers.claimedUserId))
         .leftJoin(
           submissionSpeakerInvitations,
           and(
@@ -994,16 +1006,6 @@ async function prepareDecisionCommunicationRecords(
             isNull(submissionSpeakers.removedAt),
           ),
         );
-      const claimedUserIds = speakerRows.flatMap((speaker) =>
-        speaker.claimedUserId ? [speaker.claimedUserId] : [],
-      );
-      const claimedUsers =
-        claimedUserIds.length === 0
-          ? []
-          : await database
-              .select({ id: user.id, email: user.email, name: user.name })
-              .from(user)
-              .where(inArray(user.id, claimedUserIds));
       const recipients = new Map<string, CommunicationRecipient>([
         [
           `user:${row.ownerUserId}`,
@@ -1017,9 +1019,7 @@ async function prepareDecisionCommunicationRecords(
         ] as const,
       ]);
       for (const speaker of speakerRows) {
-        const claimed = claimedUsers.find(
-          (candidate) => candidate.id === speaker.claimedUserId,
-        );
+        const { claimed } = speaker;
         const recipient = claimed
           ? {
               key: `user:${claimed.id}`,
