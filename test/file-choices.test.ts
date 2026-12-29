@@ -224,7 +224,7 @@ test("a file held for a question that does not take it is never sent", () => {
     contentType: POWERPOINT,
     bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer,
   };
-  const older = restoreProposalFiles(
+  const older = restoreProposalFiles<ProposalDraft>(
     { ...emptyDraft(), fileChoices: undefined },
     { outline: powerPoint },
   );
