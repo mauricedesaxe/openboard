@@ -485,6 +485,8 @@ describe("submit a proposal through the local-first flow", () => {
       ).status,
     ).toBe(409);
 
+    // Either update may commit first, and the server drops answers to questions
+    // the chosen audience is not asked, so each sends only answers it keeps.
     const competingUpdates = [
       {
         title: "Operating a calm platform",
@@ -497,7 +499,7 @@ describe("submit a proposal through the local-first flow", () => {
         title: "Operating a reliable platform",
         customAnswers: {
           audience: "Beginner",
-          requirements: "A whiteboard.",
+          notes: "A whiteboard.",
         },
       },
     ];
