@@ -14,7 +14,7 @@ import { getOrganizerOnboardingBoard } from "../onboarding/repository";
 import {
   getOrganizerReviewBoard,
   listOwnReviewAssignments,
-} from "../reviews/repository";
+} from "../reviews/board";
 
 import { findEventForUser } from "./repository";
 
@@ -39,7 +39,9 @@ export async function getEventWorkspace(
       reviewer ? getReviewerRound(database, event.id) : null,
     ]);
   const myReviews = reviewerRound
-    ? await listOwnReviewAssignments(database, userId, slug, reviewerRound.id)
+    ? (
+        await listOwnReviewAssignments(database, userId, slug, reviewerRound.id)
+      ).filter((assignment) => !assignment.author)
     : [];
 
   const now = new Date();
@@ -53,8 +55,10 @@ export async function getEventWorkspace(
         team,
       })
     : [];
+  // Publishing locks the round for good, so nobody can renew an outdated score there.
   const remainingReviews = myReviews.filter(
-    (assignment) => assignment.review === null,
+    ({ review: saved, roundState }) =>
+      saved === null || (saved.stale && roundState !== "published-lock"),
   ).length;
 
   const statuses: EventStatus[] = organizer

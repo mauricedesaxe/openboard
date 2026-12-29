@@ -5,7 +5,7 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { signIn } from "./support";
+import { mutate, reviewVersions, signIn } from "./support";
 
 test("manages readiness across overview, definitions, and assignments", async ({
   page,
@@ -262,40 +262,18 @@ async function createAcceptedProgramItem(
     slug,
     submissionId: submission.id,
     status: "accept_queued",
+    ...(await reviewVersions(page.request, slug, submission.id)),
   });
-  const board = await query(page.request, "reviews.organizerBoard", { slug });
-  const selected = (board.submissions as Array<Record<string, unknown>>).find(
-    (candidate) => candidate.id === submission.id,
-  );
-  const decision = selected?.decision as Record<string, unknown>;
   await mutate(page.request, "decisions.publish", {
     slug,
     selections: [
       {
         submissionId: submission.id,
         expectedStatus: "accept_queued",
-        expectedRevision: decision.revision as number,
+        ...(await reviewVersions(page.request, slug, submission.id)),
       },
     ],
   });
-}
-
-async function mutate(
-  request: APIRequestContext,
-  path: string,
-  data: unknown,
-): Promise<Record<string, unknown>> {
-  const response = await request.post(`/api/trpc/${path}`, { data });
-  const body = (await response.json()) as {
-    result?: { data: Record<string, unknown> };
-    error?: { message?: string };
-  };
-  if (!response.ok() || !body.result) {
-    throw new Error(
-      `${path} failed with ${response.status()}: ${body.error?.message ?? "unknown error"}`,
-    );
-  }
-  return body.result.data;
 }
 
 async function query(

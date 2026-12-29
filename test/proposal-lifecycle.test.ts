@@ -4,6 +4,7 @@ import { z } from "zod";
 import { cfpSchema } from "../src/shared/cfps";
 import { submissionSchema } from "../src/shared/submissions";
 
+import { queueOutcome, readReviewBoard, selectQueued } from "./review-support";
 import { callTrpc, getResult, signIn } from "./support";
 
 const idSchema = z.object({ id: z.string() });
@@ -202,52 +203,22 @@ async function publishDecision(
     status === "accepted" ? "accept_queued" : "decline_queued";
   expect(
     (
-      await callTrpc(
-        "decisions.queue",
-        {
-          slug: setup.slug,
-          submissionId: setup.submission.id,
-          status: expectedStatus,
-        },
+      await queueOutcome(
         setup.ownerCookie,
+        setup.slug,
+        setup.submission.id,
+        expectedStatus,
       )
     ).status,
   ).toBe(200);
-  const board = getResult(
-    (
-      await callTrpc(
-        "reviews.organizerBoard",
-        { slug: setup.slug },
-        setup.ownerCookie,
-        "query",
-      )
-    ).body,
-    z.object({
-      submissions: z.array(
-        z.object({
-          id: z.string(),
-          decision: z.object({ revision: z.number() }),
-        }),
-      ),
-    }),
-  );
-  const decision = board.submissions.find(
-    (submission) => submission.id === setup.submission.id,
-  )?.decision;
-  if (!decision) throw new Error("Expected queued decision");
+  const board = await readReviewBoard(setup.ownerCookie, setup.slug);
   expect(
     (
       await callTrpc(
         "decisions.publish",
         {
           slug: setup.slug,
-          selections: [
-            {
-              submissionId: setup.submission.id,
-              expectedStatus,
-              expectedRevision: decision.revision,
-            },
-          ],
+          selections: selectQueued(board, [setup.submission.id]),
         },
         setup.ownerCookie,
       )

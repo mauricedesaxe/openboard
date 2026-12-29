@@ -61,6 +61,43 @@ a {
   background: var(--paper);
   box-shadow: 10px 10px 0 var(--acid);
 }
+.impact-dialog {
+  width: min(calc(100% - 32px), 560px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  border: 1px solid var(--ink);
+  padding: clamp(24px, 5vw, 40px);
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 10px 10px 0 var(--acid);
+}
+.impact-dialog::backdrop {
+  background: rgba(27, 39, 36, 0.64);
+}
+.impact-dialog h2 {
+  margin: 0 0 14px;
+  font:
+    600 clamp(26px, 4vw, 34px) / 1.1 "Newsreader",
+    serif;
+  overflow-wrap: anywhere;
+}
+.impact-dialog-copy {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.impact-dialog-copy ul {
+  margin: 0 0 14px;
+  padding-left: 20px;
+}
+.impact-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 20px;
+  margin-top: 24px;
+}
 .problem-report-dialog h2 {
   margin: 6px 0 12px;
   font:
@@ -2062,6 +2099,52 @@ a {
   color: rgba(27, 39, 36, 0.78);
   font-size: 12px;
   line-height: 1.5;
+}
+.outcome-note,
+.review-conflict {
+  margin: 0 0 14px;
+  border-left: 4px solid var(--orange);
+  padding: 10px 14px;
+  background: rgba(237, 106, 58, 0.1);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.outcome-note p,
+.review-conflict p {
+  margin: 0 0 10px;
+}
+.outcome-note p:last-child,
+.review-conflict p:last-child {
+  margin-bottom: 0;
+}
+.review-conflict blockquote {
+  margin: 0 0 10px;
+}
+.review-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.review-history {
+  margin-top: 18px;
+  font-size: 13px;
+}
+.review-history summary {
+  cursor: pointer;
+}
+.review-history blockquote {
+  margin: 12px 0 0;
+  border-left: 2px solid var(--line);
+  padding-left: 14px;
+}
+.review-history blockquote > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.review-history blockquote p {
+  margin: 6px 0 0;
 }
 .review-save-status {
   margin: 4px 0 0;

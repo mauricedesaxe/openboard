@@ -1,21 +1,24 @@
 import {
   and,
-  asc,
-  desc,
   eq,
+  exists,
   inArray,
   isNull,
   notExists,
   notInArray,
   sql,
   type SQL,
-  type SQLWrapper,
 } from "drizzle-orm";
 
 import type { UserId } from "../../shared/events";
-import type {
-  DecisionPublicationInput,
-  ReviewerAssignmentId,
+import {
+  NO_SAVED_REVIEW,
+  type DecisionPublicationInput,
+  type QueueDecisionInput,
+  type ReopenReviewRoundInput,
+  type ReviewerAssignmentId,
+  type RevokeAssignmentInput,
+  type SaveReviewInput,
 } from "../../shared/reviews";
 import type { SubmissionId } from "../../shared/submissions";
 import {
@@ -26,299 +29,42 @@ import {
 import { boundedStatements } from "../database/bounded-statements";
 import type { Database } from "../database/client";
 import {
-  cfps,
+  countedReviews,
+  reviewAuditEvents,
+  reviewHistoryEvents,
+} from "../database/review-records";
+import {
   communications,
   decisionPublicationItems,
   decisionPublications,
   decisions,
   eventRoles,
   events,
-  formResponseAttachments,
-  formResponses,
   programItems,
-  reviewAuditEvents,
   reviewerAssignments,
   reviewRounds,
   reviews,
   submissions,
   submissionSpeakerInvitations,
   submissionSpeakers,
-  tracks,
-  storedFiles,
   user,
 } from "../database/schema";
 import { findEventForOrganizer } from "../events/repository";
 
-export type ReviewWriteError =
-  | "invalid_assignment"
-  | "not_found"
-  | "persistence_failed"
-  | "published_outcome_exists"
-  | "round_incomplete"
-  | "round_not_closed"
-  | "round_not_open"
-  | "stale_queue"
-  | "submission_closed";
+import {
+  databaseErrorText,
+  refusedWrite,
+  type ReviewWriteError,
+} from "./errors";
+import {
+  findOpenOrLatestReviewRound,
+  isAuthor,
+  isCounted,
+  submissionIdsForCfp,
+} from "./review-state";
 
 type ReviewWriteResult<T> =
   { ok: true; value: T } | { ok: false; error: ReviewWriteError };
-
-export async function getOrganizerReviewBoard(
-  database: Database,
-  userId: UserId,
-  slug: string,
-) {
-  const event = await findEventForOrganizer(database, userId, slug);
-  if (!event) return undefined;
-  const round = await findOpenOrLatestReviewRound(database, event.id);
-  if (!round) return undefined;
-
-  const activeReviewers = await database
-    .select({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-    })
-    .from(eventRoles)
-    .innerJoin(user, eq(user.id, eventRoles.userId))
-    .where(
-      and(
-        eq(eventRoles.eventId, event.id),
-        eq(eventRoles.role, "reviewer"),
-        isNull(eventRoles.revokedAt),
-      ),
-    )
-    .orderBy(asc(user.email));
-  const submissionRows = await database
-    .select({
-      id: submissions.id,
-      title: submissions.title,
-      abstract: submissions.abstract,
-      format: submissions.format,
-      status: submissions.status,
-      track: tracks.name,
-      decisionStatus: decisions.status,
-      decisionRevision: decisions.revision,
-      published: sql<number>`EXISTS (
-        SELECT 1
-        FROM ${decisionPublications}
-        WHERE ${decisionPublications.reviewRoundId} = ${round.id}
-      )`,
-    })
-    .from(submissions)
-    .innerJoin(tracks, eq(tracks.id, submissions.trackId))
-    .innerJoin(decisions, eq(decisions.submissionId, submissions.id))
-    .where(eq(submissions.cfpId, round.cfpId))
-    .orderBy(asc(submissions.createdAt), asc(submissions.id));
-  const assignmentRows = await database
-    .select({
-      id: reviewerAssignments.id,
-      submissionId: reviewerAssignments.submissionId,
-      reviewerUserId: reviewerAssignments.reviewerUserId,
-      reviewerName: user.name,
-      reviewerEmail: user.email,
-      score: reviews.score,
-      comment: reviews.comment,
-    })
-    .from(reviewerAssignments)
-    .innerJoin(user, eq(user.id, reviewerAssignments.reviewerUserId))
-    .leftJoin(reviews, eq(reviews.assignmentId, reviewerAssignments.id))
-    .where(
-      and(
-        eq(reviewerAssignments.reviewRoundId, round.id),
-        isNull(reviewerAssignments.revokedAt),
-      ),
-    )
-    .orderBy(asc(user.name));
-  const fileRows = await listSubmissionFiles(
-    database,
-    submissionIdsForCfp(database, round.cfpId),
-  );
-
-  return {
-    round: {
-      id: round.id,
-      name: round.name,
-      state: submissionRows.some(({ published }) => published)
-        ? ("published-lock" as const)
-        : round.status,
-    },
-    reviewers: activeReviewers.map((reviewer) => {
-      const assignments = assignmentRows.filter(
-        (assignment) => assignment.reviewerUserId === reviewer.id,
-      );
-      return {
-        ...reviewer,
-        assigned: assignments.length,
-        completed: assignments.filter((assignment) => assignment.score !== null)
-          .length,
-      };
-    }),
-    submissions: submissionRows.map((submission) => {
-      const assignments = assignmentRows.filter(
-        (assignment) => assignment.submissionId === submission.id,
-      );
-      const scores = assignments.flatMap((assignment) =>
-        assignment.score === null ? [] : [assignment.score],
-      );
-      return {
-        id: submission.id,
-        title: submission.title,
-        abstract: submission.abstract,
-        format: submission.format,
-        track: submission.track,
-        status: submission.status,
-        fileAnswers: fileRows.filter(
-          (file) => file.submissionId === submission.id,
-        ),
-        decision: {
-          status: submission.decisionStatus,
-          revision: submission.decisionRevision,
-        },
-        review: {
-          assigned: assignments.length,
-          completed: scores.length,
-          average:
-            scores.length === 0
-              ? null
-              : scores.reduce((sum, score) => sum + score, 0) / scores.length,
-          assignments: assignments.map((assignment) => ({
-            id: assignment.id,
-            reviewerUserId: assignment.reviewerUserId,
-            reviewerName: assignment.reviewerName,
-            reviewerEmail: assignment.reviewerEmail,
-            score: assignment.score,
-            comment: assignment.comment,
-          })),
-        },
-      };
-    }),
-  };
-}
-
-export async function listOwnReviewAssignments(
-  database: Database,
-  userId: UserId,
-  slug: string,
-  reviewRoundId?: string,
-) {
-  const assigned = and(
-    eq(events.slug, slug),
-    eq(reviewerAssignments.reviewerUserId, userId),
-    reviewRoundId
-      ? eq(reviewerAssignments.reviewRoundId, reviewRoundId)
-      : undefined,
-    isNull(reviewerAssignments.revokedAt),
-  );
-  const rows = await database
-    .select({
-      assignmentId: reviewerAssignments.id,
-      roundStatus: reviewRounds.status,
-      submissionId: submissions.id,
-      title: submissions.title,
-      abstract: submissions.abstract,
-      format: submissions.format,
-      track: tracks.name,
-      score: reviews.score,
-      comment: reviews.comment,
-      published: sql<number>`EXISTS (
-        SELECT 1
-        FROM ${decisionPublications}
-        WHERE ${decisionPublications.reviewRoundId} = ${reviewerAssignments.reviewRoundId}
-      )`,
-    })
-    .from(reviewerAssignments)
-    .innerJoin(
-      reviewRounds,
-      eq(reviewRounds.id, reviewerAssignments.reviewRoundId),
-    )
-    .innerJoin(events, eq(events.id, reviewerAssignments.eventId))
-    .innerJoin(
-      submissions,
-      eq(submissions.id, reviewerAssignments.submissionId),
-    )
-    .innerJoin(tracks, eq(tracks.id, submissions.trackId))
-    .innerJoin(
-      eventRoles,
-      and(
-        eq(eventRoles.eventId, reviewerAssignments.eventId),
-        eq(eventRoles.userId, userId),
-        eq(eventRoles.role, "reviewer"),
-        isNull(eventRoles.revokedAt),
-      ),
-    )
-    .leftJoin(reviews, eq(reviews.assignmentId, reviewerAssignments.id))
-    .where(and(assigned, eq(submissions.status, "active")))
-    .orderBy(asc(submissions.title));
-  const files = await listSubmissionFiles(
-    database,
-    assignedSubmissionIds(database, assigned),
-  );
-  return rows.map((row) => ({
-    assignmentId: row.assignmentId,
-    roundState: row.published ? ("published-lock" as const) : row.roundStatus,
-    submission: {
-      id: row.submissionId,
-      title: row.title,
-      abstract: row.abstract,
-      format: row.format,
-      track: row.track,
-      fileAnswers: files.filter(
-        (file) => file.submissionId === row.submissionId,
-      ),
-    },
-    review:
-      row.score === null
-        ? null
-        : { score: row.score, comment: row.comment ?? null },
-  }));
-}
-
-function submissionIdsForCfp(database: Database, cfpId: string) {
-  return database
-    .select({ id: submissions.id })
-    .from(submissions)
-    .where(eq(submissions.cfpId, cfpId));
-}
-
-function assignedSubmissionIds(database: Database, assigned: SQL | undefined) {
-  return database
-    .select({ id: reviewerAssignments.submissionId })
-    .from(reviewerAssignments)
-    .innerJoin(events, eq(events.id, reviewerAssignments.eventId))
-    .where(assigned);
-}
-
-async function listSubmissionFiles(
-  database: Database,
-  submissionIds: SQLWrapper,
-) {
-  return database
-    .select({
-      submissionId: formResponses.submissionId,
-      fieldKey: formResponseAttachments.fieldKey,
-      id: storedFiles.id,
-      fileName: storedFiles.fileName,
-      contentType: storedFiles.contentType,
-      sizeBytes: storedFiles.sizeBytes,
-    })
-    .from(formResponseAttachments)
-    .innerJoin(
-      formResponses,
-      eq(formResponses.id, formResponseAttachments.formResponseId),
-    )
-    .innerJoin(
-      storedFiles,
-      eq(storedFiles.id, formResponseAttachments.storedFileId),
-    )
-    .where(inArray(formResponses.submissionId, submissionIds))
-    .then((rows) =>
-      rows.map((row) => ({
-        ...row,
-        url: `/api/submission-files/${row.id}`,
-      })),
-    );
-}
 
 export async function assignReviewer(
   database: Database,
@@ -356,22 +102,17 @@ export async function assignReviewer(
     )
     .limit(1);
   if (!reviewerRole) return { ok: false, error: "invalid_assignment" };
-  const [existing] = await database
-    .select({ id: reviewerAssignments.id })
-    .from(reviewerAssignments)
-    .where(
-      and(
-        eq(reviewerAssignments.reviewRoundId, target.roundId),
-        eq(reviewerAssignments.submissionId, submissionId),
-        eq(reviewerAssignments.reviewerUserId, reviewerUserId),
-        isNull(reviewerAssignments.revokedAt),
-      ),
-    )
-    .limit(1);
+  const existing = await findActiveAssignment(
+    database,
+    target.roundId,
+    submissionId,
+    reviewerUserId,
+  );
+  if (existing?.author === 1) return { ok: false, error: "reviewer_is_author" };
   if (existing) {
     return {
       ok: true,
-      value: { id: existing.id as ReviewerAssignmentId },
+      value: { id: existing.id },
     };
   }
 
@@ -387,39 +128,56 @@ export async function assignReviewer(
       createdAt: new Date(),
     });
   } catch (error: unknown) {
-    if (String(error).includes("invalid_reviewer_assignment")) {
-      return { ok: false, error: "invalid_assignment" };
+    if (!databaseErrorText(error).includes("UNIQUE constraint failed")) {
+      return refusedWrite(error, [
+        ["reviewer_is_author", "reviewer_is_author"],
+        ["invalid_reviewer_assignment", "invalid_assignment"],
+      ]);
     }
-    if (String(error).includes("UNIQUE constraint failed")) {
-      const [raced] = await database
-        .select({ id: reviewerAssignments.id })
-        .from(reviewerAssignments)
-        .where(
-          and(
-            eq(reviewerAssignments.reviewRoundId, target.roundId),
-            eq(reviewerAssignments.submissionId, submissionId),
-            eq(reviewerAssignments.reviewerUserId, reviewerUserId),
-            isNull(reviewerAssignments.revokedAt),
-          ),
-        )
-        .limit(1);
-      return raced
-        ? {
-            ok: true,
-            value: { id: raced.id as ReviewerAssignmentId },
-          }
-        : { ok: false, error: "persistence_failed" };
-    }
-    return { ok: false, error: "persistence_failed" };
+    const raced = await findActiveAssignment(
+      database,
+      target.roundId,
+      submissionId,
+      reviewerUserId,
+    );
+    return raced
+      ? { ok: true, value: { id: raced.id } }
+      : { ok: false, error: "persistence_failed" };
   }
   return { ok: true, value: { id } };
+}
+
+async function findActiveAssignment(
+  database: Database,
+  reviewRoundId: string,
+  submissionId: SubmissionId,
+  reviewerUserId: UserId,
+) {
+  const [assignment] = await database
+    .select({
+      id: reviewerAssignments.id,
+      author: isAuthor(database).as("author"),
+    })
+    .from(reviewerAssignments)
+    .where(
+      and(
+        eq(reviewerAssignments.reviewRoundId, reviewRoundId),
+        eq(reviewerAssignments.submissionId, submissionId),
+        eq(reviewerAssignments.reviewerUserId, reviewerUserId),
+        isNull(reviewerAssignments.revokedAt),
+      ),
+    )
+    .limit(1);
+  if (!assignment) return undefined;
+  // Only assignReviewer stores assignments, under the ids it issues.
+  const id = assignment.id as ReviewerAssignmentId;
+  return { id, author: assignment.author };
 }
 
 export async function revokeReviewerAssignment(
   database: Database,
   actorUserId: UserId,
-  slug: string,
-  assignmentId: ReviewerAssignmentId,
+  { slug, assignmentId, expectedRevision }: RevokeAssignmentInput,
 ): Promise<ReviewWriteResult<{ revoked: true }>> {
   const event = await findEventForOrganizer(database, actorUserId, slug);
   if (!event) return { ok: false, error: "not_found" };
@@ -457,13 +215,17 @@ export async function revokeReviewerAssignment(
             .from(reviewRounds)
             .where(inArray(reviewRounds.status, ["draft", "open"])),
         ),
+        sql`COALESCE((SELECT ${reviews.revision} FROM ${reviews} WHERE ${reviews.assignmentId} = ${assignmentId}), ${NO_SAVED_REVIEW}) = ${expectedRevision}`,
       ),
     );
   if (result.meta.changes > 0) {
     return { ok: true, value: { revoked: true } };
   }
-  const [latestRound] = await database
-    .select({ status: reviewRounds.status })
+  const [latest] = await database
+    .select({
+      status: reviewRounds.status,
+      revokedAt: reviewerAssignments.revokedAt,
+    })
     .from(reviewRounds)
     .innerJoin(
       reviewerAssignments,
@@ -471,21 +233,20 @@ export async function revokeReviewerAssignment(
     )
     .where(eq(reviewerAssignments.id, assignmentId))
     .limit(1);
+  if (latest?.status === "closed") {
+    return { ok: false, error: "round_not_open" };
+  }
   return {
     ok: false,
-    error: latestRound?.status === "closed" ? "round_not_open" : "not_found",
+    error: latest?.revokedAt === null ? "stale_revocation" : "not_found",
   };
 }
 
 export async function saveReview(
   database: Database,
   reviewerUserId: UserId,
-  input: {
-    assignmentId: ReviewerAssignmentId;
-    score: number;
-    comment: string | null;
-  },
-): Promise<ReviewWriteResult<{ saved: true }>> {
+  input: SaveReviewInput,
+): Promise<ReviewWriteResult<{ revision: number }>> {
   const [assignment] = await database
     .select({
       id: reviewerAssignments.id,
@@ -517,28 +278,44 @@ export async function saveReview(
     return { ok: false, error: "submission_closed" };
   }
   const now = new Date();
+  const content = {
+    score: input.score,
+    comment: input.comment,
+    submissionRevision: input.expectedSubmissionRevision,
+    updatedAt: now,
+  };
+  const revision = input.expectedRevision + 1;
   try {
-    await database
-      .insert(reviews)
-      .values({
-        id: crypto.randomUUID(),
-        assignmentId: input.assignmentId,
-        score: input.score,
-        comment: input.comment,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: reviews.assignmentId,
-        set: { score: input.score, comment: input.comment, updatedAt: now },
-      });
+    const result =
+      input.expectedRevision === NO_SAVED_REVIEW
+        ? await database
+            .insert(reviews)
+            .values({
+              ...content,
+              id: crypto.randomUUID(),
+              assignmentId: input.assignmentId,
+              revision,
+              createdAt: now,
+            })
+            .onConflictDoNothing({ target: reviews.assignmentId })
+        : await database
+            .update(reviews)
+            .set({ ...content, revision })
+            .where(
+              and(
+                eq(reviews.assignmentId, input.assignmentId),
+                eq(reviews.revision, input.expectedRevision),
+              ),
+            );
+    if (result.meta.changes === 0) return { ok: false, error: "stale_review" };
   } catch (error: unknown) {
-    if (String(error).includes("review_round_not_open")) {
-      return { ok: false, error: "round_not_open" };
-    }
-    return { ok: false, error: "persistence_failed" };
+    return refusedWrite(error, [
+      ["review_round_not_open", "round_not_open"],
+      ["reviewer_is_author", "reviewer_is_author"],
+      ["stale_review_submission", "stale_review_submission"],
+    ]);
   }
-  return { ok: true, value: { saved: true } };
+  return { ok: true, value: { revision } };
 }
 
 export async function openReviewRound(
@@ -579,7 +356,6 @@ export async function closeReviewRound(
   const incompleteAssignments = database
     .select({ id: reviewerAssignments.id })
     .from(reviewerAssignments)
-    .leftJoin(reviews, eq(reviews.assignmentId, reviewerAssignments.id))
     .innerJoin(
       submissions,
       eq(submissions.id, reviewerAssignments.submissionId),
@@ -588,7 +364,8 @@ export async function closeReviewRound(
       and(
         eq(reviewerAssignments.reviewRoundId, round.id),
         isNull(reviewerAssignments.revokedAt),
-        isNull(reviews.id),
+        sql`NOT ${isCounted(database)}`,
+        sql`NOT ${isAuthor(database)}`,
         eq(submissions.status, "active"),
       ),
     );
@@ -616,7 +393,7 @@ export async function closeReviewRound(
 export async function reopenReviewRound(
   database: Database,
   actorUserId: UserId,
-  slug: string,
+  { slug, explainedOutcomes }: ReopenReviewRoundInput,
 ): Promise<ReviewWriteResult<{ reopened: true }>> {
   const event = await findEventForOrganizer(database, actorUserId, slug);
   if (!event) return { ok: false, error: "not_found" };
@@ -625,14 +402,41 @@ export async function reopenReviewRound(
     return { ok: false, error: "round_not_closed" };
   }
   const now = new Date();
+  const queuedInRound = and(
+    inArray(decisions.status, ["accept_queued", "decline_queued"]),
+    inArray(decisions.submissionId, submissionIdsForCfp(database, round.cfpId)),
+  );
+  const reopenedHere = exists(
+    database
+      .select({ id: reviewRounds.id })
+      .from(reviewRounds)
+      .where(
+        and(
+          eq(reviewRounds.id, round.id),
+          eq(reviewRounds.status, "open"),
+          eq(reviewRounds.updatedAt, now),
+        ),
+      ),
+  );
   try {
     const [roundResult] = await database.batch([
       database
         .update(reviewRounds)
         .set({ status: "open", closedAt: null, updatedAt: now })
         .where(
-          and(eq(reviewRounds.id, round.id), eq(reviewRounds.status, "closed")),
+          and(
+            eq(reviewRounds.id, round.id),
+            eq(reviewRounds.status, "closed"),
+            notExists(
+              unexplainedOutcomes(database, queuedInRound, explainedOutcomes),
+            ),
+          ),
         ),
+      recordClearedOutcomes(
+        database,
+        { eventId: event.id, actorUserId, now },
+        and(queuedInRound, reopenedHere),
+      ),
       database
         .update(decisions)
         .set({
@@ -640,36 +444,80 @@ export async function reopenReviewRound(
           revision: sql`${decisions.revision} + 1`,
           updatedAt: now,
         })
-        .where(
-          and(
-            inArray(decisions.status, ["accept_queued", "decline_queued"]),
-            inArray(
-              decisions.submissionId,
-              submissionIdsForCfp(database, round.cfpId),
-            ),
-          ),
-        ),
+        .where(and(queuedInRound, reopenedHere)),
     ]);
     if (roundResult.meta.changes === 0) {
-      return { ok: false, error: "round_not_closed" };
+      const [latest] = await database
+        .select({ status: reviewRounds.status })
+        .from(reviewRounds)
+        .where(eq(reviewRounds.id, round.id))
+        .limit(1);
+      return {
+        ok: false,
+        error:
+          latest?.status === "closed" ? "stale_reopen" : "round_not_closed",
+      };
     }
   } catch (error: unknown) {
-    if (String(error).includes("published_outcome_exists")) {
-      return { ok: false, error: "published_outcome_exists" };
-    }
-    return { ok: false, error: "persistence_failed" };
+    return refusedWrite(error, [
+      ["published_outcome_exists", "published_outcome_exists"],
+    ]);
   }
   return { ok: true, value: { reopened: true } };
+}
+
+function unexplainedOutcomes(
+  database: Database,
+  queuedInRound: SQL | undefined,
+  explained: ReopenReviewRoundInput["explainedOutcomes"],
+) {
+  return database
+    .select({ id: decisions.id })
+    .from(decisions)
+    .where(
+      and(
+        queuedInRound,
+        // One JSON parameter keeps any number of outcomes inside D1's 100-parameter limit.
+        sql`NOT EXISTS (
+          SELECT 1 FROM json_each(${JSON.stringify(explained)}) AS explained
+          WHERE explained.value ->> '$.submissionId' = ${decisions.submissionId}
+            AND explained.value ->> '$.revision' = ${decisions.revision}
+        )`,
+      ),
+    );
+}
+
+function recordClearedOutcomes(
+  database: Database,
+  reopening: { eventId: string; actorUserId: UserId; now: Date },
+  cleared: SQL | undefined,
+) {
+  return database.insert(reviewHistoryEvents).select(
+    database
+      .select({
+        id: sql<string>`lower(hex(randomblob(16)))`.as("id"),
+        eventId: sql<string>`${reopening.eventId}`.as("event_id"),
+        submissionId: decisions.submissionId,
+        actorUserId: sql<string>`${reopening.actorUserId}`.as("actor_user_id"),
+        action: sql<"outcome_cleared">`'outcome_cleared'`.as("action"),
+        detailJson:
+          sql<string>`json_object('status', ${decisions.status}, 'revision', ${decisions.revision}, 'submissionRevision', ${decisions.submissionRevision})`.as(
+            "detail_json",
+          ),
+        createdAt: sql<Date>`${reopening.now.getTime()}`.as("created_at"),
+      })
+      .from(decisions)
+      .where(cleared),
+  );
 }
 
 export async function queueDecision(
   database: Database,
   actorUserId: UserId,
-  slug: string,
-  submissionId: SubmissionId,
-  status: "pending" | "accept_queued" | "decline_queued",
+  input: QueueDecisionInput,
 ): Promise<ReviewWriteResult<{ queued: true }>> {
-  const event = await findEventForOrganizer(database, actorUserId, slug);
+  const { submissionId, status } = input;
+  const event = await findEventForOrganizer(database, actorUserId, input.slug);
   if (!event) return { ok: false, error: "not_found" };
   const round = await findOpenOrLatestReviewRound(database, event.id);
   if (!round) return { ok: false, error: "not_found" };
@@ -678,11 +526,13 @@ export async function queueDecision(
     .set({
       status,
       revision: sql`${decisions.revision} + 1`,
+      submissionRevision: input.expectedSubmissionRevision,
       updatedAt: new Date(),
     })
     .where(
       and(
         eq(decisions.submissionId, submissionId),
+        eq(decisions.revision, input.expectedRevision),
         notInArray(decisions.status, ["accepted", "declined"]),
         inArray(
           decisions.submissionId,
@@ -695,14 +545,55 @@ export async function queueDecision(
                 eq(submissions.eventId, event.id),
                 eq(submissions.cfpId, round.cfpId),
                 eq(submissions.status, "active"),
+                eq(submissions.revision, input.expectedSubmissionRevision),
               ),
             ),
         ),
       ),
     );
-  return result.meta.changes > 0
-    ? { ok: true, value: { queued: true } }
-    : { ok: false, error: "submission_closed" };
+  if (result.meta.changes > 0) return { ok: true, value: { queued: true } };
+  const [latest] = await database
+    .select({ id: decisions.id })
+    .from(decisions)
+    .innerJoin(submissions, eq(submissions.id, decisions.submissionId))
+    .where(
+      and(
+        eq(submissions.id, submissionId),
+        eq(submissions.eventId, event.id),
+        eq(submissions.cfpId, round.cfpId),
+        eq(submissions.status, "active"),
+        notInArray(decisions.status, ["accepted", "declined"]),
+      ),
+    )
+    .limit(1);
+  return { ok: false, error: latest ? "stale_outcome" : "submission_closed" };
+}
+
+/** Joins each selection to its stored row, or nothing when a proposal version has moved. */
+function resolveSelections<
+  Row extends { submissionId: string; submissionRevision: number },
+>(selections: DecisionPublicationInput["selections"], rows: Row[]) {
+  const resolved = selections.flatMap((selection) => {
+    const row = rows.find(
+      ({ submissionId, submissionRevision }) =>
+        submissionId === selection.submissionId &&
+        submissionRevision === selection.expectedSubmissionRevision,
+    );
+    return row
+      ? [
+          {
+            ...selection,
+            ...row,
+            publicationItemId: crypto.randomUUID(),
+            outcome:
+              selection.expectedStatus === "accept_queued"
+                ? ("accepted" as const)
+                : ("declined" as const),
+          },
+        ]
+      : [];
+  });
+  return resolved.length === selections.length ? resolved : undefined;
 }
 
 export async function publishDecisions(
@@ -720,6 +611,7 @@ export async function publishDecisions(
     .select({
       decisionId: decisions.id,
       submissionId: submissions.id,
+      submissionRevision: submissions.revision,
       ownerUserId: submissions.ownerUserId,
       ownerEmail: user.email,
       ownerName: user.name,
@@ -738,27 +630,11 @@ export async function publishDecisions(
         eq(submissions.cfpId, round.cfpId),
       ),
     );
-  if (selectedRows.length !== input.selections.length) {
-    return { ok: false, error: "stale_queue" };
-  }
+  const selections = resolveSelections(input.selections, selectedRows);
+  if (!selections) return { ok: false, error: "stale_queue" };
 
   const publicationId = crypto.randomUUID();
   const now = new Date();
-  const selections = input.selections.map((selection) => {
-    const row = selectedRows.find(
-      (candidate) => candidate.submissionId === selection.submissionId,
-    );
-    if (!row) throw new Error("Selected decision disappeared.");
-    return {
-      ...selection,
-      ...row,
-      publicationItemId: crypto.randomUUID(),
-      outcome:
-        selection.expectedStatus === "accept_queued"
-          ? ("accepted" as const)
-          : ("declined" as const),
-    };
-  });
   let communicationRecords: Awaited<
     ReturnType<typeof prepareDecisionCommunicationRecords>
   >;
@@ -791,15 +667,19 @@ export async function publishDecisions(
         publishedByUserId: actorUserId,
         createdAt: now,
       }),
-      ...boundedStatements(
-        selections.map((selection) => ({
-          id: selection.publicationItemId,
-          publicationId,
-          decisionId: selection.decisionId,
-          outcome: selection.outcome,
-          expectedRevision: selection.expectedRevision,
-        })),
-        (rows) => database.insert(decisionPublicationItems).values(rows),
+      ...boundedStatements(selections, (rows) =>
+        database.insert(decisionPublicationItems).values(
+          rows.map((selection) => ({
+            id: selection.publicationItemId,
+            publicationId,
+            decisionId: selection.decisionId,
+            outcome: selection.outcome,
+            expectedRevision: selection.expectedRevision,
+            submissionRevision: selection.expectedSubmissionRevision,
+            countedReviews: sql`(SELECT COUNT(*) FROM ${countedReviews} WHERE submission_id = ${selection.submissionId})`,
+            averageScore: sql`(SELECT AVG(score) FROM ${countedReviews} WHERE submission_id = ${selection.submissionId})`,
+          })),
+        ),
       ),
       ...selections.map((selection) =>
         database
@@ -846,13 +726,10 @@ export async function publishDecisions(
       ),
     ]);
   } catch (error: unknown) {
-    if (
-      String(error).includes("stale_decision_publication") ||
-      String(error).includes("UNIQUE constraint failed")
-    ) {
-      return { ok: false, error: "stale_queue" };
-    }
-    return { ok: false, error: "persistence_failed" };
+    return refusedWrite(error, [
+      ["stale_decision_publication", "stale_queue"],
+      ["UNIQUE constraint failed", "stale_queue"],
+    ]);
   }
   return { ok: true, value: { published: selections.length } };
 }
@@ -1081,31 +958,4 @@ async function prepareDecisionCommunicationRecords(
       return { source: row, communications: prepared };
     }),
   );
-}
-
-async function findOpenOrLatestReviewRound(
-  database: Database,
-  eventId: string,
-) {
-  const [round] = await database
-    .select({
-      id: reviewRounds.id,
-      eventId: reviewRounds.eventId,
-      cfpId: reviewRounds.cfpId,
-      name: reviewRounds.name,
-      status: reviewRounds.status,
-      openedAt: reviewRounds.openedAt,
-      closedAt: reviewRounds.closedAt,
-      createdAt: reviewRounds.createdAt,
-      updatedAt: reviewRounds.updatedAt,
-    })
-    .from(reviewRounds)
-    .innerJoin(cfps, eq(cfps.id, reviewRounds.cfpId))
-    .where(eq(reviewRounds.eventId, eventId))
-    .orderBy(
-      sql`CASE ${cfps.status} WHEN 'open' THEN 0 ELSE 1 END`,
-      desc(reviewRounds.createdAt),
-    )
-    .limit(1);
-  return round;
 }

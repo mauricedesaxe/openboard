@@ -158,13 +158,20 @@ export async function queueDecisions(
     const status = statusOf(index);
     await mutate(
       "decisions.queue",
-      { slug: event.slug, submissionId, status },
+      {
+        slug: event.slug,
+        submissionId,
+        status,
+        expectedRevision: 0,
+        expectedSubmissionRevision: 1,
+      },
       event.ownerCookie,
     );
     selections.push({
       submissionId,
       expectedStatus: status,
       expectedRevision: 1,
+      expectedSubmissionRevision: 1,
     });
   }
   return selections;

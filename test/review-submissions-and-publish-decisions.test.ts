@@ -2,9 +2,15 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 
 import { createDatabase } from "../src/server/database/client";
-import { getOrganizerReviewBoard } from "../src/server/reviews/repository";
+import { getOrganizerReviewBoard } from "../src/server/reviews/board";
 import type { UserId } from "../src/shared/events";
 
+import {
+  queuedOutcomes,
+  queueOutcome,
+  readReviewBoard,
+  saveScore,
+} from "./review-support";
 import {
   callTrpc,
   getResult,
@@ -319,7 +325,7 @@ describe("review submissions and publish decisions", () => {
       (
         await callTrpc(
           "reviews.revokeAssignment",
-          { slug, assignmentId: assignment.id },
+          { slug, assignmentId: assignment.id, expectedRevision: 0 },
           owner.cookie,
         )
       ).status,
@@ -532,7 +538,7 @@ describe("review submissions and publish decisions", () => {
       (
         await callTrpc(
           "reviews.revokeAssignment",
-          { slug, assignmentId: firstAssignment.id },
+          { slug, assignmentId: firstAssignment.id, expectedRevision: 0 },
           unrelated.cookie,
         )
       ).status,
@@ -553,15 +559,12 @@ describe("review submissions and publish decisions", () => {
     );
     expect(
       (
-        await callTrpc(
-          "reviews.save",
-          {
-            assignmentId: firstAssignment.id,
-            score: 4,
-            comment: "Strong proposal.",
-          },
-          reviewer.cookie,
-        )
+        await saveScore(reviewer.cookie, firstAssignment.id, {
+          score: 4,
+          comment: "Strong proposal.",
+          expectedRevision: 0,
+          expectedSubmissionRevision: 1,
+        })
       ).status,
     ).toBe(409);
     expect(
@@ -590,28 +593,22 @@ describe("review submissions and publish decisions", () => {
 
     expect(
       (
-        await callTrpc(
-          "reviews.save",
-          {
-            assignmentId: firstAssignment.id,
-            score: 4,
-            comment: "Strong proposal.",
-          },
-          reviewer.cookie,
-        )
+        await saveScore(reviewer.cookie, firstAssignment.id, {
+          score: 4,
+          comment: "Strong proposal.",
+          expectedRevision: 0,
+          expectedSubmissionRevision: 1,
+        })
       ).status,
     ).toBe(200);
     expect(
       (
-        await callTrpc(
-          "reviews.save",
-          {
-            assignmentId: firstAssignment.id,
-            score: 5,
-            comment: "Ready to accept.",
-          },
-          reviewer.cookie,
-        )
+        await saveScore(reviewer.cookie, firstAssignment.id, {
+          score: 5,
+          comment: "Ready to accept.",
+          expectedRevision: 1,
+          expectedSubmissionRevision: 1,
+        })
       ).status,
     ).toBe(200);
     board = getResult(
@@ -660,7 +657,7 @@ describe("review submissions and publish decisions", () => {
       (
         await callTrpc(
           "reviews.revokeAssignment",
-          { slug, assignmentId: firstAssignment.id },
+          { slug, assignmentId: firstAssignment.id, expectedRevision: 2 },
           organizer.cookie,
         )
       ).status,
@@ -701,11 +698,12 @@ describe("review submissions and publish decisions", () => {
       mineSchema,
     );
     expect(reassignedMine[0]?.review).toBeNull();
-    await callTrpc(
-      "reviews.save",
-      { assignmentId: reassigned.id, score: 3, comment: null },
-      reviewer.cookie,
-    );
+    await saveScore(reviewer.cookie, reassigned.id, {
+      score: 3,
+      comment: null,
+      expectedRevision: 0,
+      expectedSubmissionRevision: 1,
+    });
 
     expect(
       (
@@ -729,31 +727,24 @@ describe("review submissions and publish decisions", () => {
       (
         await callTrpc(
           "reviews.revokeAssignment",
-          { slug, assignmentId: reassigned.id },
+          { slug, assignmentId: reassigned.id, expectedRevision: 1 },
           organizer.cookie,
         )
       ).status,
     ).toBe(409);
     expect(
       (
-        await callTrpc(
-          "reviews.save",
-          { assignmentId: reassigned.id, score: 4, comment: null },
-          reviewer.cookie,
-        )
+        await saveScore(reviewer.cookie, reassigned.id, {
+          score: 4,
+          comment: null,
+          expectedRevision: 1,
+          expectedSubmissionRevision: 1,
+        })
       ).status,
     ).toBe(409);
 
-    await callTrpc(
-      "decisions.queue",
-      { slug, submissionId: first.id, status: "accept_queued" },
-      organizer.cookie,
-    );
-    await callTrpc(
-      "decisions.queue",
-      { slug, submissionId: second.id, status: "decline_queued" },
-      owner.cookie,
-    );
+    await queueOutcome(organizer.cookie, slug, first.id, "accept_queued");
+    await queueOutcome(owner.cookie, slug, second.id, "decline_queued");
     expect(
       getResult(
         (
@@ -769,8 +760,18 @@ describe("review submissions and publish decisions", () => {
     ).toBe("pending");
 
     expect(
-      (await callTrpc("reviews.reopenRound", { slug }, organizer.cookie))
-        .status,
+      (
+        await callTrpc(
+          "reviews.reopenRound",
+          {
+            slug,
+            explainedOutcomes: queuedOutcomes(
+              await readReviewBoard(organizer.cookie, slug),
+            ),
+          },
+          organizer.cookie,
+        )
+      ).status,
     ).toBe(200);
     board = getResult(
       (
@@ -786,11 +787,7 @@ describe("review submissions and publish decisions", () => {
     expect(
       board.submissions.map((submission) => submission.decision.status),
     ).toEqual(["pending", "pending", "pending"]);
-    await callTrpc(
-      "decisions.queue",
-      { slug, submissionId: first.id, status: "accept_queued" },
-      owner.cookie,
-    );
+    await queueOutcome(owner.cookie, slug, first.id, "accept_queued");
     board = getResult(
       (
         await callTrpc(
@@ -817,6 +814,7 @@ describe("review submissions and publish decisions", () => {
                 submissionId: first.id,
                 expectedStatus: "accept_queued",
                 expectedRevision: queuedWhileOpen.decision.revision,
+                expectedSubmissionRevision: 1,
               },
             ],
           },
@@ -830,11 +828,7 @@ describe("review submissions and publish decisions", () => {
       { slug, allowMissingReviews: true },
       owner.cookie,
     );
-    await callTrpc(
-      "decisions.queue",
-      { slug, submissionId: second.id, status: "decline_queued" },
-      owner.cookie,
-    );
+    await queueOutcome(owner.cookie, slug, second.id, "decline_queued");
     board = getResult(
       (
         await callTrpc(
@@ -857,11 +851,7 @@ describe("review submissions and publish decisions", () => {
     if (!firstQueued || !secondQueued)
       throw new Error("Expected queued decisions");
 
-    await callTrpc(
-      "decisions.queue",
-      { slug, submissionId: second.id, status: "pending" },
-      owner.cookie,
-    );
+    await queueOutcome(owner.cookie, slug, second.id, "pending");
     const stalePublication = await callTrpc(
       "decisions.publish",
       {
@@ -871,11 +861,13 @@ describe("review submissions and publish decisions", () => {
             submissionId: first.id,
             expectedStatus: "accept_queued",
             expectedRevision: firstQueued.decision.revision,
+            expectedSubmissionRevision: 1,
           },
           {
             submissionId: second.id,
             expectedStatus: "decline_queued",
             expectedRevision: secondQueued.decision.revision,
+            expectedSubmissionRevision: 1,
           },
         ],
       },
@@ -890,11 +882,7 @@ describe("review submissions and publish decisions", () => {
       )?.count,
     ).toBe(0);
 
-    await callTrpc(
-      "decisions.queue",
-      { slug, submissionId: second.id, status: "decline_queued" },
-      owner.cookie,
-    );
+    await queueOutcome(owner.cookie, slug, second.id, "decline_queued");
     board = getResult(
       (
         await callTrpc(
@@ -972,6 +960,7 @@ describe("review submissions and publish decisions", () => {
       submissionId: submission.id,
       expectedStatus: submission.decision.status,
       expectedRevision: submission.decision.revision,
+      expectedSubmissionRevision: 1,
     }));
     await testEnvironment.DB.prepare(
       `CREATE TRIGGER reject_decision_communication
@@ -1161,7 +1150,13 @@ describe("review submissions and publish decisions", () => {
       ).decision.status,
     ).toBe("accepted");
     expect(
-      (await callTrpc("reviews.reopenRound", { slug }, owner.cookie)).status,
+      (
+        await callTrpc(
+          "reviews.reopenRound",
+          { slug, explainedOutcomes: [] },
+          owner.cookie,
+        )
+      ).status,
     ).toBe(409);
     expect(
       (
@@ -1183,13 +1178,8 @@ describe("review submissions and publish decisions", () => {
       ).status,
     ).toBe(200);
     expect(
-      (
-        await callTrpc(
-          "decisions.queue",
-          { slug, submissionId: withdrawn.id, status: "accept_queued" },
-          owner.cookie,
-        )
-      ).status,
+      (await queueOutcome(owner.cookie, slug, withdrawn.id, "accept_queued"))
+        .status,
     ).toBe(409);
     expect(incompleteAssignment.id).toEqual(expect.any(String));
   });

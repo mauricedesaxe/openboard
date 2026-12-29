@@ -44,8 +44,9 @@ import {
 import { problemReportInputSchema } from "../shared/problem-reports";
 import {
   decisionPublicationSchema,
-  decisionQueueStatusSchema,
-  reviewerAssignmentIdSchema,
+  queueDecisionSchema,
+  reopenReviewRoundSchema,
+  revokeAssignmentSchema,
   saveReviewSchema,
 } from "../shared/reviews";
 import { saveSpeakerProfileSchema } from "../shared/speaker-profiles";
@@ -94,9 +95,9 @@ import {
   declineInvitation,
   findUsableInvitation,
   listEventTeam,
-  revokeEventRole,
   revokeInvitation,
 } from "./event-team/repository";
+import { revokeEventRole } from "./event-team/role-revocation";
 import {
   createEvent,
   findEventForUser,
@@ -138,10 +139,13 @@ import {
 } from "./program-setup/repository";
 import { findPublishedSchedule } from "./published-schedule/repository";
 import {
-  assignReviewer,
-  closeReviewRound,
   getOrganizerReviewBoard,
   listOwnReviewAssignments,
+} from "./reviews/board";
+import { reviewWriteFailure } from "./reviews/errors";
+import {
+  assignReviewer,
+  closeReviewRound,
   openReviewRound,
   publishDecisions,
   queueDecision,
@@ -149,7 +153,6 @@ import {
   retryDecisionCommunicationsAndAuditEvents,
   revokeReviewerAssignment,
   saveReview,
-  type ReviewWriteError,
 } from "./reviews/repository";
 import {
   getOwnSpeakerProfileState,
@@ -558,13 +561,11 @@ export const appRouter = trpc.router({
     revokeRole: authenticatedProcedure
       .input(revokeEventRoleSchema)
       .mutation(async ({ ctx, input }) => {
-        const revoked = await revokeEventRole(
-          ctx.database,
-          ctx.userId,
-          input.slug,
-          input.roleId,
-        );
-        if (!revoked) throwEventNotFound();
+        const result = await revokeEventRole(ctx.database, ctx.userId, input);
+        if (!result.ok) {
+          if (result.error === "not_found") throwEventNotFound();
+          throw reviewWriteFailure(result.error);
+        }
         return { revoked: true };
       }),
     revokeInvitation: authenticatedProcedure
@@ -995,26 +996,25 @@ export const appRouter = trpc.router({
           input.submissionId,
           input.reviewerUserId,
         );
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     revokeAssignment: authenticatedProcedure
-      .input(slugInput.extend({ assignmentId: reviewerAssignmentIdSchema }))
+      .input(revokeAssignmentSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await revokeReviewerAssignment(
           ctx.database,
           ctx.userId,
-          input.slug,
-          input.assignmentId,
+          input,
         );
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     save: authenticatedProcedure
       .input(saveReviewSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await saveReview(ctx.database, ctx.userId, input);
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     openRound: authenticatedProcedure
@@ -1025,7 +1025,7 @@ export const appRouter = trpc.router({
           ctx.userId,
           input.slug,
         );
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     closeRound: authenticatedProcedure
@@ -1037,45 +1037,30 @@ export const appRouter = trpc.router({
           input.slug,
           input.allowMissingReviews,
         );
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     reopenRound: authenticatedProcedure
-      .input(slugInput)
+      .input(reopenReviewRoundSchema)
       .mutation(async ({ ctx, input }) => {
-        const result = await reopenReviewRound(
-          ctx.database,
-          ctx.userId,
-          input.slug,
-        );
-        if (!result.ok) throwReviewWriteError(result.error);
+        const result = await reopenReviewRound(ctx.database, ctx.userId, input);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
   }),
   decisions: trpc.router({
     queue: authenticatedProcedure
-      .input(
-        slugInput.extend({
-          submissionId: submissionIdSchema,
-          status: decisionQueueStatusSchema,
-        }),
-      )
+      .input(queueDecisionSchema)
       .mutation(async ({ ctx, input }) => {
-        const result = await queueDecision(
-          ctx.database,
-          ctx.userId,
-          input.slug,
-          input.submissionId,
-          input.status,
-        );
-        if (!result.ok) throwReviewWriteError(result.error);
+        const result = await queueDecision(ctx.database, ctx.userId, input);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     publish: authenticatedProcedure
       .input(decisionPublicationSchema)
       .mutation(async ({ ctx, input }) => {
         const result = await publishDecisions(ctx.database, ctx.userId, input);
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
     retryPublicationRecords: authenticatedProcedure
@@ -1086,7 +1071,7 @@ export const appRouter = trpc.router({
           ctx.userId,
           input.slug,
         );
-        if (!result.ok) throwReviewWriteError(result.error);
+        if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;
       }),
   }),
@@ -1707,57 +1692,6 @@ function throwOnboardingWriteError(error: OnboardingWriteError): never {
   throw new TRPCError({
     code: "INTERNAL_SERVER_ERROR",
     message: "The onboarding task could not be saved.",
-  });
-}
-
-function throwReviewWriteError(error: ReviewWriteError): never {
-  if (error === "not_found") throwEventNotFound();
-  if (error === "invalid_assignment") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: "Assign an active event reviewer to an active proposal.",
-    });
-  }
-  if (error === "round_not_open") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: "The review round must be open for this action.",
-    });
-  }
-  if (error === "round_not_closed") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: "Close the review round before publishing decisions.",
-    });
-  }
-  if (error === "round_incomplete") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message:
-        "Some active assignments have no review. Confirm to close anyway.",
-    });
-  }
-  if (error === "published_outcome_exists") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: "A round with published outcomes cannot be reopened.",
-    });
-  }
-  if (error === "stale_queue") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: "The decision queue changed. Reload it before publishing.",
-    });
-  }
-  if (error === "submission_closed") {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: "This proposal is no longer available for a queued decision.",
-    });
-  }
-  throw new TRPCError({
-    code: "INTERNAL_SERVER_ERROR",
-    message: "The review workflow could not be saved.",
   });
 }
 

@@ -7,17 +7,13 @@ import type {
 } from "../../shared/event-team";
 import type { UserId } from "../../shared/events";
 import type { Database } from "../database/client";
-import {
-  eventRoles,
-  events,
-  invitations,
-  reviewerAssignments,
-  user,
-} from "../database/schema";
+import { eventRoles, events, invitations, user } from "../database/schema";
 import {
   createInvitationSecret,
   hashInvitationSecret,
 } from "../invitations/secrets";
+
+import { listReviewerImpacts } from "./role-revocation";
 
 const invitationLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 
@@ -268,6 +264,7 @@ export async function listEventTeam(
     .innerJoin(user, eq(user.id, eventRoles.userId))
     .where(and(eq(eventRoles.eventId, event.id), isNull(eventRoles.revokedAt)))
     .orderBy(eventRoles.createdAt, eventRoles.role);
+  const impacts = await listReviewerImpacts(database, event.id);
   const invitationHistory = await database
     .select({
       id: invitations.id,
@@ -284,10 +281,20 @@ export async function listEventTeam(
   const now = Date.now();
   return {
     owner,
-    roles: roles.map((role) => ({
-      ...role,
-      createdAt: role.createdAt.toISOString(),
-    })),
+    roles: roles.map((role) => {
+      const impact =
+        role.role === "reviewer"
+          ? impacts.find(({ userId }) => userId === role.userId)
+          : undefined;
+      return {
+        ...role,
+        createdAt: role.createdAt.toISOString(),
+        impact: {
+          assignments: impact?.assignments ?? 0,
+          scores: impact?.scores ?? 0,
+        },
+      };
+    }),
     invitations: invitationHistory.map((invitation) => ({
       ...invitation,
       createdAt: invitation.createdAt.toISOString(),
@@ -451,59 +458,6 @@ export async function acceptInvitation(
       role: invitation.value.role,
     },
   };
-}
-
-export async function revokeEventRole(
-  database: Database,
-  ownerUserId: UserId,
-  slug: string,
-  roleId: EventRoleId,
-): Promise<boolean> {
-  const [role] = await database
-    .select({
-      id: eventRoles.id,
-      eventId: eventRoles.eventId,
-      userId: eventRoles.userId,
-      role: eventRoles.role,
-      ownerUserId: events.ownerUserId,
-    })
-    .from(eventRoles)
-    .innerJoin(events, eq(events.id, eventRoles.eventId))
-    .where(
-      and(
-        eq(eventRoles.id, roleId),
-        eq(events.slug, slug),
-        eq(events.ownerUserId, ownerUserId),
-        isNull(eventRoles.revokedAt),
-      ),
-    )
-    .limit(1);
-  if (!role) return false;
-  if (role.userId === role.ownerUserId) return false;
-
-  const now = new Date();
-  const revokeRole = database
-    .update(eventRoles)
-    .set({ revokedAt: now, revokedByUserId: ownerUserId })
-    .where(and(eq(eventRoles.id, role.id), isNull(eventRoles.revokedAt)));
-  if (role.role === "reviewer") {
-    await database.batch([
-      revokeRole,
-      database
-        .update(reviewerAssignments)
-        .set({ revokedAt: now, revokedByUserId: ownerUserId })
-        .where(
-          and(
-            eq(reviewerAssignments.eventId, role.eventId),
-            eq(reviewerAssignments.reviewerUserId, role.userId),
-            isNull(reviewerAssignments.revokedAt),
-          ),
-        ),
-    ]);
-  } else {
-    await revokeRole;
-  }
-  return true;
 }
 
 export async function revokeInvitation(

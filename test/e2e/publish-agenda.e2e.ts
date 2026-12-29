@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
-import { signIn } from "./support";
+import { mutate, reviewVersions, signIn } from "./support";
 
 test.setTimeout(60_000);
 
@@ -102,31 +102,17 @@ test("publishes a working placement to every public agenda view", async ({
     slug,
     allowMissingReviews: true,
   });
-  await mutate(page.request, "decisions.queue", {
-    slug,
-    submissionId: submission.id,
-    status: "accept_queued",
-  });
-  await mutate(page.request, "decisions.queue", {
-    slug,
-    submissionId: secondSubmission.id,
-    status: "accept_queued",
-  });
-  const board = await query(page.request, "reviews.organizerBoard", { slug });
-  const boardSubmissions = board.submissions as Array<Record<string, unknown>>;
+  await queueAcceptance(page.request, slug, submission.id);
+  await queueAcceptance(page.request, slug, secondSubmission.id);
   await mutate(page.request, "decisions.publish", {
     slug,
-    selections: [submission, secondSubmission].map((candidate) => {
-      const selected = boardSubmissions.find(
-        (boardSubmission) => boardSubmission.id === candidate.id,
-      );
-      const decision = selected?.decision as Record<string, unknown>;
-      return {
-        submissionId: candidate.id,
+    selections: await Promise.all(
+      [submission, secondSubmission].map(async ({ id }) => ({
+        submissionId: id,
         expectedStatus: "accept_queued",
-        expectedRevision: decision.revision,
-      };
-    }),
+        ...(await reviewVersions(page.request, slug, id)),
+      })),
+    ),
   });
 
   await page.goto(`/events/${slug}`);
@@ -637,22 +623,17 @@ test("publishes a working placement to every public agenda view", async ({
   expect(firstPlacement.id).toBeTruthy();
 });
 
-async function mutate(
+async function queueAcceptance(
   request: APIRequestContext,
-  path: string,
-  input: unknown,
-): Promise<Record<string, unknown>> {
-  const response = await request.post(`/api/trpc/${path}`, { data: input });
-  const body = (await response.json()) as {
-    result?: { data: Record<string, unknown> };
-    error?: { message?: string };
-  };
-  if (!response.ok() || !body.result) {
-    throw new Error(
-      `${path} failed with ${response.status()}: ${body.error?.message ?? "unknown error"}`,
-    );
-  }
-  return body.result.data;
+  slug: string,
+  submissionId: unknown,
+) {
+  await mutate(request, "decisions.queue", {
+    slug,
+    submissionId,
+    status: "accept_queued",
+    ...(await reviewVersions(request, slug, submissionId)),
+  });
 }
 
 async function publishAgenda(page: Parameters<typeof signIn>[0]) {
