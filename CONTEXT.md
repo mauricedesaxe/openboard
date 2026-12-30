@@ -89,6 +89,12 @@ whether reviewing is open or closed.
 The revocable relationship permitting one reviewer to evaluate one submission in one review round.
 A submission's owner and claimed speakers cannot hold or score one for that submission.
 
+**Assignment plan**:
+The reviewer assignments OpenBoard proposes for many submissions at once, previewed by an organizer
+and stored together. It is stored only while everything it was worked out from is unchanged. An even
+plan fills each submission up to a chosen number of reviewers and keeps reviewers' loads as equal as
+authorship and existing assignments allow.
+
 **Review**:
 One reviewer's score and optional comment for an assigned submission in one review round.
 It belongs to the submission version it was written for, and only a score for the current version

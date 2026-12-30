@@ -1,11 +1,4 @@
-import {
-  hashKey,
-  useMutation,
-  useMutationState,
-  useQuery,
-  useQueryClient,
-  type MutationKey,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   lazy,
   Suspense,
@@ -74,6 +67,7 @@ import {
 } from "../shared/submissions";
 import { currentTimezoneName, isSupportedTimezone } from "../shared/timezones";
 
+import { BulkAssignment, TickProposal } from "./BulkAssignment";
 import { CfpConflictNotice } from "./CfpConflictNotice";
 import { CfpFormNotices } from "./CfpFormNotices";
 import { CommaSeparatedInput, CustomFieldEditor } from "./CustomFieldEditor";
@@ -88,10 +82,14 @@ import { ProblemReportAction } from "./ProblemReportAction";
 import { PublicCfpPage } from "./PublicCfpPage";
 import { ReviewAssignmentCard } from "./ReviewAssignmentCard";
 import {
+  AssignmentControl,
   AssignmentList,
   PublicationSelection,
-  ReviewerOptions,
 } from "./ReviewControls";
+import {
+  ReviewMutationStatus,
+  type ReviewPageMode,
+} from "./ReviewMutationStatus";
 import { ReviewMetrics, SavedReviews } from "./SavedReviews";
 import { LeaveForSignIn, SignInRoute } from "./SignInPage";
 import { SubmissionFileLinks } from "./SubmissionFileLinks";
@@ -153,6 +151,7 @@ import {
 import { selectionVersion } from "./review-versions";
 import { forgetPrivateReturn, ownHistoryEntry } from "./sign-in-return";
 import { useTRPC } from "./trpc";
+import { useAssignmentPlan } from "./use-assignment-plan";
 import { useCfpEditConflict } from "./use-cfp-edit-conflict";
 import { useProposalFiles } from "./use-proposal-files";
 import { withoutKey } from "./without-key";
@@ -2432,7 +2431,6 @@ function SpeakerTasksPage() {
   );
 }
 
-type ReviewPageMode = "overview" | "assignments" | "decisions" | "my-reviews";
 type ReviewSort = "original" | "average-desc" | "average-asc";
 
 function ReviewPage() {
@@ -2441,40 +2439,6 @@ function ReviewPage() {
   const trpc = useTRPC();
   const event = useQuery(trpc.events.get.queryOptions({ slug }));
   const requestedPath = reviewPathFromLocation(location.pathname);
-  const mutationStatus = useReviewMutationStatus([
-    {
-      mutationKey: trpc.reviews.openRound.mutationKey(),
-      success: "Reviewing opened",
-    },
-    {
-      mutationKey: trpc.reviews.closeRound.mutationKey(),
-      success: "Reviewing closed",
-    },
-    {
-      mutationKey: trpc.reviews.reopenRound.mutationKey(),
-      success: "Round reopened",
-    },
-    {
-      mutationKey: trpc.reviews.assign.mutationKey(),
-      success: "Reviewer assigned",
-    },
-    {
-      mutationKey: trpc.reviews.revokeAssignment.mutationKey(),
-      success: "Assignment revoked",
-    },
-    {
-      mutationKey: trpc.decisions.queue.mutationKey(),
-      success: "Outcome queued",
-    },
-    {
-      mutationKey: trpc.decisions.publish.mutationKey(),
-      success: "Decisions published",
-    },
-    {
-      mutationKey: trpc.reviews.save.mutationKey(),
-      success: "Review saved",
-    },
-  ]);
 
   if (event.isPending) return <FullPageStatus label="Opening review board" />;
   if (event.isError) {
@@ -2495,10 +2459,7 @@ function ReviewPage() {
 
   return (
     <>
-      <MutationStatus
-        error={mutationStatus.error}
-        success={mutationStatus.success}
-      />
+      <ReviewMutationStatus mode={mode} />
       {mode === "my-reviews" ? (
         <ReviewerAssignments permissions={event.data.permissions} slug={slug} />
       ) : (
@@ -2510,62 +2471,6 @@ function ReviewPage() {
       )}
     </>
   );
-}
-
-function useReviewMutationStatus(
-  entries: Array<{ mutationKey: MutationKey; success: string }>,
-): { error?: string; success?: string } {
-  const [mountedAt] = useState(Date.now);
-  const [expiredAttempt, setExpiredAttempt] = useState<number>();
-  const attempts = useMutationState<{
-    mutationKey: MutationKey;
-    status: "idle" | "pending" | "success" | "error";
-    submittedAt: number;
-    error: string | null;
-  }>({
-    filters: {
-      predicate: (mutation) =>
-        entries.some(
-          (entry) =>
-            hashKey(entry.mutationKey) ===
-            hashKey(mutation.options.mutationKey ?? []),
-        ),
-    },
-    select: (mutation) => ({
-      mutationKey: mutation.options.mutationKey ?? [],
-      status: mutation.state.status,
-      submittedAt: mutation.state.submittedAt,
-      error:
-        mutation.state.error instanceof Error
-          ? mutation.state.error.message
-          : null,
-    }),
-  });
-  const latest = attempts
-    .filter((attempt) => attempt.submittedAt >= mountedAt)
-    .toSorted((left, right) => right.submittedAt - left.submittedAt)[0];
-  const entry = latest
-    ? entries.find(
-        (candidate) =>
-          hashKey(candidate.mutationKey) === hashKey(latest.mutationKey),
-      )
-    : undefined;
-  useEffect(() => {
-    if (latest?.status !== "success") return;
-    const timer = window.setTimeout(
-      () => setExpiredAttempt(latest.submittedAt),
-      4_000,
-    );
-    return () => window.clearTimeout(timer);
-  }, [latest]);
-  if (latest?.status === "error") {
-    return { error: latest.error ?? "The action could not be completed." };
-  }
-  return latest?.status === "success" &&
-    latest.submittedAt !== expiredAttempt &&
-    entry
-    ? { success: entry.success }
-    : {};
 }
 
 function reviewPathFromLocation(pathname: string): ReviewPath {
@@ -2666,6 +2571,7 @@ function OrganizerReviewBoard({
   const revoke = useMutation(
     trpc.reviews.revokeAssignment.mutationOptions(refreshAlways),
   );
+  const assignmentPlan = useAssignmentPlan(slug, refresh);
   const queue = useMutation(
     trpc.decisions.queue.mutationOptions(refreshAlways),
   );
@@ -2965,181 +2871,174 @@ function OrganizerReviewBoard({
           detail="Open the CFP and wait for the first final submission."
         />
       )}
-      <div className="review-list">
-        {submissions.map((submission) => {
-          const hasPublishedDecision =
-            submission.decision.status === "accepted" ||
-            submission.decision.status === "declined";
-          return (
-            <article
-              className={`review-proposal review-proposal-${mode}`}
-              key={submission.id}
-            >
-              <div className="review-proposal-copy">
-                <div className="eyebrow">
-                  {submission.track} · {submission.format}
-                </div>
-                <h2>{submission.title}</h2>
-                <p>{submission.abstract}</p>
-                <SubmissionFileLinks files={submission.fileAnswers} />
-                <ReviewMetrics
-                  published={hasPublishedDecision}
-                  review={submission.review}
-                  status={submission.status}
-                />
-                {mode === "overview" && (
-                  <SavedReviews
+      <BulkAssignment
+        mode={mode}
+        plan={assignmentPlan}
+        proposals={board.data.submissions}
+        reviewers={board.data.reviewers}
+        roundIsClosed={roundIsClosed}
+      >
+        <div className="review-list">
+          {submissions.map((submission) => {
+            const hasPublishedDecision =
+              submission.decision.status === "accepted" ||
+              submission.decision.status === "declined";
+            return (
+              <article
+                className={`review-proposal review-proposal-${mode}`}
+                key={submission.id}
+              >
+                <div className="review-proposal-copy">
+                  <div className="eyebrow">
+                    {submission.track} · {submission.format}
+                  </div>
+                  <h2>{submission.title}</h2>
+                  <p>{submission.abstract}</p>
+                  <SubmissionFileLinks files={submission.fileAnswers} />
+                  <ReviewMetrics
                     published={hasPublishedDecision}
                     review={submission.review}
+                    status={submission.status}
                   />
-                )}
-              </div>
-              {mode !== "overview" && (
-                <div className="review-controls">
-                  {mode === "decisions" && (
-                    <>
-                      <Field
-                        label="Internal outcome"
-                        name={`decision-${submission.id}`}
-                      >
-                        <select
-                          disabled={
-                            hasPublishedDecision ||
-                            submission.status === "withdrawn" ||
-                            reviewBoardStatus.isPendingFor(
-                              queue,
-                              "submissionId",
-                              submission.id,
-                            )
-                          }
-                          id={`decision-${submission.id}`}
-                          onChange={(event) =>
-                            queueOutcome(
-                              submission,
-                              // A published outcome is an option only while the select is disabled.
-                              event.target.value as QueueableStatus,
-                            )
-                          }
-                          value={submission.decision.status}
-                        >
-                          <option value="pending">Pending</option>
-                          <option value="accept_queued">
-                            Queue acceptance
-                          </option>
-                          <option value="decline_queued">Queue decline</option>
-                          {hasPublishedDecision && (
-                            <option value={submission.decision.status}>
-                              {submission.decision.status}
-                            </option>
-                          )}
-                        </select>
-                      </Field>
-                      <OutcomeNote
-                        cleared={submission.decision.cleared}
-                        onKeep={(status) => queueOutcome(submission, status)}
-                        pending={reviewBoardStatus.isPendingFor(
-                          queue,
-                          "submissionId",
-                          submission.id,
-                        )}
-                        selectionCleared={
-                          submission.id in selectedForPublication &&
-                          selectedForPublication[submission.id] !==
-                            selectionVersion(submission)
-                        }
-                        stale={submission.decision.stale}
-                        status={submission.decision.status}
-                      />
-                      {roundIsClosed &&
-                        !submission.decision.stale &&
-                        submission.decision.status.endsWith("_queued") && (
-                          <PublicationSelection
-                            checked={
-                              selectedForPublication[submission.id] ===
-                              selectionVersion(submission)
-                            }
-                            onChange={(selected) =>
-                              selectForPublication(submission, selected)
-                            }
-                          />
-                        )}
-                    </>
-                  )}
-                  {mode === "assignments" &&
-                    !hasPublishedDecision &&
-                    submission.status === "active" &&
-                    !roundIsClosed && (
-                      <div className="assignment-control">
-                        <select
-                          aria-label={`Reviewer for ${submission.title}`}
-                          onChange={(event) =>
-                            setReviewerBySubmission((current) => ({
-                              ...current,
-                              [submission.id]: event.target.value,
-                            }))
-                          }
-                          value={reviewerBySubmission[submission.id] ?? ""}
-                        >
-                          <option value="">Choose reviewer</option>
-                          <ReviewerOptions
-                            authorIds={submission.authorReviewerIds}
-                            reviewers={board.data.reviewers}
-                          />
-                        </select>
-                        <button
-                          className="mini-button"
-                          disabled={
-                            !reviewerBySubmission[submission.id] ||
-                            reviewBoardStatus.isPendingFor(
-                              assign,
-                              "submissionId",
-                              submission.id,
-                            )
-                          }
-                          onClick={() => {
-                            const reviewerUserId =
-                              reviewerBySubmission[submission.id];
-                            if (!reviewerUserId) return;
-                            assign.mutate({
-                              slug,
-                              submissionId: submission.id,
-                              reviewerUserId,
-                            });
-                          }}
-                          type="button"
-                        >
-                          {reviewBoardStatus.isPendingFor(
-                            assign,
-                            "submissionId",
-                            submission.id,
-                          )
-                            ? "Assigning…"
-                            : "Assign"}
-                        </button>
-                      </div>
-                    )}
-                  {mode === "assignments" && (
-                    <AssignmentList
-                      assignments={submission.review.assignments}
-                      isRevoking={(assignmentId) =>
-                        reviewBoardStatus.isPendingFor(
-                          revoke,
-                          "assignmentId",
-                          assignmentId,
-                        )
-                      }
-                      locked={roundIsClosed}
-                      onRevoke={setRevokePreview}
+                  {mode === "overview" && (
+                    <SavedReviews
                       published={hasPublishedDecision}
-                      title={submission.title}
+                      review={submission.review}
                     />
                   )}
                 </div>
-              )}
-            </article>
-          );
-        })}
-      </div>
+                {mode !== "overview" && (
+                  <div className="review-controls">
+                    {mode === "decisions" && (
+                      <>
+                        <Field
+                          label="Internal outcome"
+                          name={`decision-${submission.id}`}
+                        >
+                          <select
+                            disabled={
+                              hasPublishedDecision ||
+                              submission.status === "withdrawn" ||
+                              reviewBoardStatus.isPendingFor(
+                                queue,
+                                "submissionId",
+                                submission.id,
+                              )
+                            }
+                            id={`decision-${submission.id}`}
+                            onChange={(event) =>
+                              queueOutcome(
+                                submission,
+                                // A published outcome is an option only while the select is disabled.
+                                event.target.value as QueueableStatus,
+                              )
+                            }
+                            value={submission.decision.status}
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="accept_queued">
+                              Queue acceptance
+                            </option>
+                            <option value="decline_queued">
+                              Queue decline
+                            </option>
+                            {hasPublishedDecision && (
+                              <option value={submission.decision.status}>
+                                {submission.decision.status}
+                              </option>
+                            )}
+                          </select>
+                        </Field>
+                        <OutcomeNote
+                          cleared={submission.decision.cleared}
+                          onKeep={(status) => queueOutcome(submission, status)}
+                          pending={reviewBoardStatus.isPendingFor(
+                            queue,
+                            "submissionId",
+                            submission.id,
+                          )}
+                          selectionCleared={
+                            submission.id in selectedForPublication &&
+                            selectedForPublication[submission.id] !==
+                              selectionVersion(submission)
+                          }
+                          stale={submission.decision.stale}
+                          status={submission.decision.status}
+                        />
+                        {roundIsClosed &&
+                          !submission.decision.stale &&
+                          submission.decision.status.endsWith("_queued") && (
+                            <PublicationSelection
+                              checked={
+                                selectedForPublication[submission.id] ===
+                                selectionVersion(submission)
+                              }
+                              onChange={(selected) =>
+                                selectForPublication(submission, selected)
+                              }
+                            />
+                          )}
+                      </>
+                    )}
+                    {mode === "assignments" &&
+                      !hasPublishedDecision &&
+                      submission.status === "active" &&
+                      !roundIsClosed && (
+                        <>
+                          <TickProposal
+                            plan={assignmentPlan}
+                            proposal={submission}
+                          />
+                          <AssignmentControl
+                            assigning={reviewBoardStatus.isPendingFor(
+                              assign,
+                              "submissionId",
+                              submission.id,
+                            )}
+                            onAssign={(reviewerUserId) =>
+                              assign.mutate({
+                                slug,
+                                submissionId: submission.id,
+                                reviewerUserId,
+                              })
+                            }
+                            onChoose={(reviewerUserId) =>
+                              setReviewerBySubmission((current) => ({
+                                ...current,
+                                [submission.id]: reviewerUserId,
+                              }))
+                            }
+                            reviewerUserId={
+                              reviewerBySubmission[submission.id] ?? ""
+                            }
+                            reviewers={board.data.reviewers}
+                            submission={submission}
+                          />
+                        </>
+                      )}
+                    {mode === "assignments" && (
+                      <AssignmentList
+                        assignments={submission.review.assignments}
+                        isRevoking={(assignmentId) =>
+                          reviewBoardStatus.isPendingFor(
+                            revoke,
+                            "assignmentId",
+                            assignmentId,
+                          )
+                        }
+                        locked={roundIsClosed}
+                        onRevoke={setRevokePreview}
+                        published={hasPublishedDecision}
+                        title={submission.title}
+                      />
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </BulkAssignment>
       {mode === "decisions" && roundIsClosed && queued.length > 0 && (
         <section className="publication-bar">
           <div>

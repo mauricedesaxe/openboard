@@ -47,7 +47,6 @@ import {
   decisionPublicationSchema,
   queueDecisionSchema,
   reopenReviewRoundSchema,
-  revokeAssignmentSchema,
   saveReviewSchema,
 } from "../shared/reviews";
 import { saveSpeakerProfileSchema } from "../shared/speaker-profiles";
@@ -139,20 +138,19 @@ import {
   updateTrack,
 } from "./program-setup/repository";
 import { findPublishedSchedule } from "./published-schedule/repository";
+import { assignmentProcedures } from "./reviews/assignment-router";
 import {
   getOrganizerReviewBoard,
   listOwnReviewAssignments,
 } from "./reviews/board";
 import { reviewWriteFailure } from "./reviews/errors";
 import {
-  assignReviewer,
   closeReviewRound,
   openReviewRound,
   publishDecisions,
   queueDecision,
   reopenReviewRound,
   retryDecisionCommunicationsAndAuditEvents,
-  revokeReviewerAssignment,
   saveReview,
 } from "./reviews/repository";
 import {
@@ -186,11 +184,6 @@ const optionNameInput = slugInput.extend({
 });
 const trackIdSchema = z.uuid().transform((value) => value as TrackId);
 const cfpIdSchema = z.uuid().transform((value) => value as CfpId);
-const userIdSchema = z
-  .string()
-  .min(1)
-  .transform((value) => value as UserId);
-
 export const appRouter = trpc.router({
   problemReports: trpc.router({
     submit: trpc.procedure
@@ -987,35 +980,7 @@ export const appRouter = trpc.router({
       .query(({ ctx, input }) =>
         listOwnReviewAssignments(ctx.database, ctx.userId, input.slug),
       ),
-    assign: authenticatedProcedure
-      .input(
-        slugInput.extend({
-          submissionId: submissionIdSchema,
-          reviewerUserId: userIdSchema,
-        }),
-      )
-      .mutation(async ({ ctx, input }) => {
-        const result = await assignReviewer(
-          ctx.database,
-          ctx.userId,
-          input.slug,
-          input.submissionId,
-          input.reviewerUserId,
-        );
-        if (!result.ok) throw reviewWriteFailure(result.error);
-        return result.value;
-      }),
-    revokeAssignment: authenticatedProcedure
-      .input(revokeAssignmentSchema)
-      .mutation(async ({ ctx, input }) => {
-        const result = await revokeReviewerAssignment(
-          ctx.database,
-          ctx.userId,
-          input,
-        );
-        if (!result.ok) throw reviewWriteFailure(result.error);
-        return result.value;
-      }),
+    ...assignmentProcedures,
     save: authenticatedProcedure
       .input(saveReviewSchema)
       .mutation(async ({ ctx, input }) => {

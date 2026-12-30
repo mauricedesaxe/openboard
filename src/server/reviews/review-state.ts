@@ -65,3 +65,16 @@ export function submissionIdsForCfp(database: Database, cfpId: string) {
     .from(submissions)
     .where(eq(submissions.cfpId, cfpId));
 }
+
+export function hasStaleDecision(submission: {
+  revision: number;
+  decisionStatus: string;
+  decisionSubmissionRevision: number | null;
+}) {
+  const queued =
+    submission.decisionStatus === "accept_queued" ||
+    submission.decisionStatus === "decline_queued";
+  return (
+    queued && submission.decisionSubmissionRevision !== submission.revision
+  );
+}

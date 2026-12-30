@@ -42,7 +42,7 @@ export const proposalFileAnswersSchema = z.record(
   storedFileIdSchema,
 );
 
-const trackIdSchema = z.uuid("Choose a track.").transform(
+export const trackIdSchema = z.uuid("Choose a track.").transform(
   // Only names the kind of id; submitting checks that the track exists.
   (value) => value as TrackId,
 );

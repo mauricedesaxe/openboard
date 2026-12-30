@@ -99,3 +99,43 @@ export function PublicationSelection({
     </label>
   );
 }
+
+export function AssignmentControl({
+  assigning,
+  onAssign,
+  onChoose,
+  reviewerUserId,
+  reviewers,
+  submission,
+}: {
+  assigning: boolean;
+  onAssign: (reviewerUserId: string) => void;
+  onChoose: (reviewerUserId: string) => void;
+  reviewerUserId: string;
+  reviewers: Parameters<typeof ReviewerOptions>[0]["reviewers"];
+  submission: { title: string; authorReviewerIds: string[] };
+}) {
+  return (
+    <div className="assignment-control">
+      <select
+        aria-label={`Reviewer for ${submission.title}`}
+        onChange={(event) => onChoose(event.target.value)}
+        value={reviewerUserId}
+      >
+        <option value="">Choose reviewer</option>
+        <ReviewerOptions
+          authorIds={submission.authorReviewerIds}
+          reviewers={reviewers}
+        />
+      </select>
+      <button
+        className="mini-button"
+        disabled={!reviewerUserId || assigning}
+        onClick={() => onAssign(reviewerUserId)}
+        type="button"
+      >
+        {assigning ? "Assigning…" : "Assign"}
+      </button>
+    </div>
+  );
+}
