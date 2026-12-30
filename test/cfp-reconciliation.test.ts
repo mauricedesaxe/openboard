@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import {
+  describeCustomField,
   initialCfpBuilderKeys,
   nextCfpBuilderKeys,
   reconcileCfpEdits,
@@ -207,4 +208,23 @@ test("keeps a blank builder mounted when a draft appears, then starts a new one"
   expect(drafted.byCfpId.draft).toBe("blank-0");
   expect(published.byCfpId.draft).toBe("blank-0");
   expect(published.blankCount).toBe(1);
+});
+
+// Intent: the approved plan for sharing answers with reviewers. Two organizers
+// who disagree only on sharing must be able to tell their versions apart.
+test("names a question that is shown to reviewers", () => {
+  const question: CustomField = {
+    key: "prerequisites",
+    label: "Prerequisites",
+    type: "long_text",
+    required: false,
+  };
+
+  expect(describeCustomField(question, [question])).toBe(
+    "Prerequisites (long text, optional)",
+  );
+  const shared: CustomField = { ...question, sharedWithReviewers: true };
+  expect(describeCustomField(shared, [shared])).toBe(
+    "Prerequisites (long text, optional, shown to reviewers)",
+  );
 });

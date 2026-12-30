@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import type { SharedAnswer } from "../shared/cfps";
 import type { StoredFile } from "../shared/files";
 import { NO_SAVED_REVIEW } from "../shared/reviews";
 
@@ -22,6 +23,7 @@ type ReviewAssignment = {
     abstract: string;
     format: string;
     track: string;
+    sharedAnswers: SharedAnswer[];
     fileAnswers: Array<
       Pick<StoredFile, "contentType" | "fileName" | "sizeBytes" | "url"> & {
         id: string;
@@ -185,6 +187,7 @@ export function ReviewAssignmentCard({
         </div>
         <h2>{submission.title}</h2>
         <p>{submission.abstract}</p>
+        <SharedAnswers answers={submission.sharedAnswers} />
         <SubmissionFileLinks files={submission.fileAnswers} />
       </div>
       <form
@@ -224,6 +227,20 @@ export function ReviewAssignmentCard({
         <ReviewSaveStatus draft={draft} />
       </form>
     </article>
+  );
+}
+
+function SharedAnswers({ answers }: { answers: SharedAnswer[] }) {
+  if (answers.length === 0) return null;
+  return (
+    <dl className="shared-answers">
+      {answers.map(({ key, label, answer }) => (
+        <div key={key}>
+          <dt>{label}</dt>
+          <dd>{answer}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
