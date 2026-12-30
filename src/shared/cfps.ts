@@ -52,11 +52,18 @@ const fieldBase = {
   condition: visibilityConditionSchema.optional(),
 };
 
+const answerFieldBase = {
+  ...fieldBase,
+  // Off is stored only as an absent key. A stored `false` would differ from the
+  // same question saved before this setting existed, and count as an edit.
+  sharedWithReviewers: z.literal(true).optional(),
+};
+
 export const customFieldSchema = z.discriminatedUnion("type", [
-  z.object({ ...fieldBase, type: z.literal("short_text") }),
-  z.object({ ...fieldBase, type: z.literal("long_text") }),
+  z.object({ ...answerFieldBase, type: z.literal("short_text") }),
+  z.object({ ...answerFieldBase, type: z.literal("long_text") }),
   z.object({
-    ...fieldBase,
+    ...answerFieldBase,
     type: z.literal("single_select"),
     options: z
       .array(z.string().trim().min(1).max(120))
@@ -174,6 +181,24 @@ export function visibleCustomFields(
   });
 }
 
+export type SharedAnswer = { key: string; label: string; answer: string };
+
+/**
+ * The typed and single-choice answers a reviewer may receive; the rest stay with
+ * organizers. Uploaded files are not covered: reviewers always receive those.
+ */
+export function answersSharedWithReviewers(
+  fields: CustomField[],
+  answers: Record<string, string>,
+): SharedAnswer[] {
+  return visibleCustomFields(fields, answers).flatMap((field) => {
+    const answer = answers[field.key];
+    return field.type !== "file" && field.sharedWithReviewers && answer
+      ? [{ key: field.key, label: field.label, answer }]
+      : [];
+  });
+}
+
 export type FileField = Extract<CustomField, { type: "file" }>;
 
 export function customAnswerProblem(
@@ -270,7 +295,10 @@ export const cfpStatusSchema = z.enum(["draft", "open"]);
 
 export const cfpSchema = cfpDefinitionInputSchema.extend({
   customFields: customFieldsSchema,
-  id: z.string().transform((value) => value as CfpId),
+  id: z.string().transform(
+    // Only names the kind of id; every write looks the call up by it.
+    (value) => value as CfpId,
+  ),
   status: cfpStatusSchema,
   revision: z.number().int().positive(),
   structureLocked: z.boolean(),
@@ -286,7 +314,10 @@ export const cfpFormContractSchema = z.object({
     endsOn: z.iso.date(),
     timezone: z.string(),
   }),
-  cfpId: z.string().transform((value) => value as CfpId),
+  cfpId: z.string().transform(
+    // Only names the kind of id; submitting looks the call up by it.
+    (value) => value as CfpId,
+  ),
   formRevision: z.number().int().positive(),
   name: z.string(),
   deadline: z.iso.datetime({ offset: true }),
@@ -300,7 +331,10 @@ export const cfpFormContractSchema = z.object({
   formats: z.array(z.string()),
   tracks: z.array(
     z.object({
-      id: z.string().transform((value) => value as TrackId),
+      id: z.string().transform(
+        // Only names the kind of id; submitting checks that the track exists.
+        (value) => value as TrackId,
+      ),
       name: z.string(),
     }),
   ),

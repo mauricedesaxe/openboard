@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  answersSharedWithReviewers,
+  customFieldsSchema,
   isFileTypeCorrection,
   nextCustomFieldKey,
   removeCustomField,
@@ -120,6 +122,7 @@ test("a sealed form only gains file types where it accepted none", () => {
         ],
         [audience],
         [{ ...audience, options: ["Beginner"] }, outline(types)],
+        [{ ...audience, sharedWithReviewers: true }, outline(types)],
         [outline(types), audience],
       ];
       for (const edited of otherEdits)
@@ -127,6 +130,101 @@ test("a sealed form only gains file types where it accepted none", () => {
     }
   }
 });
+
+// Intent: the approved plan for sharing answers with reviewers. "The server
+// decides what is shared", off by default, and file questions stay as they are.
+// Tries every form of one to three questions built from the choices below.
+test("reviewers receive exactly the marked answers to questions that were asked", () => {
+  let formsTried = 0;
+  for (const questions of formsUpTo(3)) {
+    const fields = customFieldsSchema.parse(questions.map(asStoredField));
+    const answers = Object.fromEntries(
+      questions.flatMap(({ answer }, index) =>
+        answer ? [[`q${index}`, answer]] : [],
+      ),
+    );
+    const wasAsked = ({ source }: Question): boolean => {
+      const asker = source === undefined ? undefined : questions[source];
+      return !asker || (asker.answer === "Yes" && wasAsked(asker));
+    };
+
+    expect(
+      answersSharedWithReviewers(fields, answers),
+      JSON.stringify(questions),
+    ).toEqual(
+      questions.flatMap((question, index) =>
+        question.shared &&
+        question.type !== "file" &&
+        question.answer &&
+        wasAsked(question)
+          ? [
+              {
+                key: `q${index}`,
+                label: `Question ${index}`,
+                answer: question.answer,
+              },
+            ]
+          : [],
+      ),
+    );
+    formsTried += 1;
+  }
+  expect(formsTried).toBeGreaterThan(20_000);
+});
+
+type Question = {
+  type: CustomField["type"];
+  shared: boolean;
+  answer: "Yes" | "No" | undefined;
+  source: number | undefined;
+};
+
+function asStoredField({ type, shared, source }: Question, index: number) {
+  return {
+    key: `q${index}`,
+    label: `Question ${index}`,
+    required: false,
+    type,
+    options: ["Yes", "No"],
+    acceptedTypes: ["application/pdf"],
+    maxSizeMb: 1,
+    ...(shared ? { sharedWithReviewers: true } : {}),
+    ...(source === undefined
+      ? {}
+      : { condition: { fieldKey: `q${source}`, equals: "Yes" } }),
+  };
+}
+
+function formsUpTo(length: number): Question[][] {
+  let forms: Question[][] = [[]];
+  const all: Question[][] = [];
+  for (let size = 1; size <= length; size += 1) {
+    forms = forms.flatMap((form) =>
+      questionsAfter(form).map((question) => [...form, question]),
+    );
+    all.push(...forms);
+  }
+  return all;
+}
+
+function questionsAfter(form: Question[]): Question[] {
+  const selects = form.flatMap(({ type }, index) =>
+    type === "single_select" ? [index] : [],
+  );
+  const types = ["short_text", "long_text", "single_select", "file"] as const;
+  return types.flatMap((type) =>
+    [true, false].flatMap((shared) =>
+      (["Yes", "No", undefined] as const).flatMap((answer) =>
+        [undefined, ...selects].map((source) => ({
+          type,
+          shared,
+          answer,
+          source,
+        })),
+      ),
+    ),
+  );
+}
 
 const audience: CustomField & { type: "single_select" } = {
   key: "audience",

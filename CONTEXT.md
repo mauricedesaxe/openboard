@@ -40,6 +40,11 @@ An event-owned set of fields and validation rules used by a CFP or onboarding ta
 One set of answers to a form definition, belonging either to a submission or to one revision of a
 task assignment that uses a form.
 
+**Shared answer**:
+One typed or single-choice answer to a CFP question the organizer marked to show to reviewers.
+Unmarked ones stay with the organizers, because reviewers score without names. Uploaded files are
+not marked: they always reach the assigned reviewers.
+
 **Submission**:
 One proposed talk, workshop, or panel sent to an event through a CFP or entered by an organizer.
 _Avoid_: Session, talk

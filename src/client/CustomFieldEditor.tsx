@@ -68,10 +68,6 @@ export function CustomFieldEditor({
   onRemove: () => void;
 }) {
   const sources = conditionSourceFields(allFields, index);
-  const condition = field.condition;
-  const source = sources.find(
-    (candidate) => candidate.key === condition?.fieldKey,
-  );
   const fieldId = (name: string) => `${idPrefix}-${name}-${index}`;
   return (
     <fieldset className="custom-field-card">
@@ -147,54 +143,17 @@ export function CustomFieldEditor({
           />{" "}
           Required
         </label>
-        <label>
-          Show when
-          <select
-            value={field.condition?.fieldKey ?? ""}
-            onChange={(event) => {
-              const nextSource = sources.find(
-                (candidate) => candidate.key === event.target.value,
-              );
-              onChange({
-                ...field,
-                condition:
-                  nextSource?.type === "single_select"
-                    ? {
-                        fieldKey: nextSource.key,
-                        equals: nextSource.options[0] ?? "",
-                      }
-                    : undefined,
-              });
-            }}
-          >
-            <option value="">Always visible</option>
-            {sources.map((candidate) => (
-              <option key={candidate.key} value={candidate.key}>
-                {candidate.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {sources.length === 0 && (
-          <span className="field-rule-hint">
-            Add a single-select field above this one to make it conditional.
-          </span>
-        )}
-        {source?.type === "single_select" && condition && (
-          <select
-            aria-label="Condition value"
-            value={condition.equals}
-            onChange={(event) =>
-              onChange({
-                ...field,
-                condition: { ...condition, equals: event.target.value },
-              })
-            }
-          >
-            {source.options.map((option) => (
-              <option key={option}>{option}</option>
-            ))}
-          </select>
+        <FieldConditionInput
+          field={field}
+          sources={sources}
+          onChange={onChange}
+        />
+        {field.type !== "file" && (
+          <ReviewerSharingInput
+            field={field}
+            hintId={fieldId("field-reviewers-hint")}
+            onChange={onChange}
+          />
         )}
         <button
           className="text-button danger-button"
@@ -205,6 +164,107 @@ export function CustomFieldEditor({
         </button>
       </fieldset>
     </fieldset>
+  );
+}
+
+function FieldConditionInput({
+  field,
+  sources,
+  onChange,
+}: {
+  field: CustomField;
+  sources: ReturnType<typeof conditionSourceFields>;
+  onChange: (field: CustomField) => void;
+}) {
+  const condition = field.condition;
+  const source = sources.find(
+    (candidate) => candidate.key === condition?.fieldKey,
+  );
+  return (
+    <>
+      <label>
+        Show when
+        <select
+          value={field.condition?.fieldKey ?? ""}
+          onChange={(event) => {
+            const nextSource = sources.find(
+              (candidate) => candidate.key === event.target.value,
+            );
+            onChange({
+              ...field,
+              condition:
+                nextSource?.type === "single_select"
+                  ? {
+                      fieldKey: nextSource.key,
+                      equals: nextSource.options[0] ?? "",
+                    }
+                  : undefined,
+            });
+          }}
+        >
+          <option value="">Always visible</option>
+          {sources.map((candidate) => (
+            <option key={candidate.key} value={candidate.key}>
+              {candidate.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {sources.length === 0 && (
+        <span className="field-rule-hint">
+          Add a single-select field above this one to make it conditional.
+        </span>
+      )}
+      {source?.type === "single_select" && condition && (
+        <select
+          aria-label="Condition value"
+          value={condition.equals}
+          onChange={(event) =>
+            onChange({
+              ...field,
+              condition: { ...condition, equals: event.target.value },
+            })
+          }
+        >
+          {source.options.map((option) => (
+            <option key={option}>{option}</option>
+          ))}
+        </select>
+      )}
+    </>
+  );
+}
+
+function ReviewerSharingInput({
+  field,
+  hintId,
+  onChange,
+}: {
+  field: Exclude<CustomField, FileField>;
+  hintId: string;
+  onChange: (field: CustomField) => void;
+}) {
+  return (
+    <div className="field-rule-reviewers">
+      <label>
+        <input
+          aria-describedby={hintId}
+          checked={field.sharedWithReviewers ?? false}
+          onChange={(event) =>
+            onChange({
+              ...field,
+              sharedWithReviewers: event.target.checked || undefined,
+            })
+          }
+          type="checkbox"
+        />{" "}
+        Show to reviewers
+      </label>
+      <span className="field-rule-hint" id={hintId}>
+        Reviewers score without names. Leave this off if an answer could name
+        its author.
+      </span>
+    </div>
   );
 }
 

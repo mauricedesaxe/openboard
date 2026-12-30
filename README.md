@@ -12,7 +12,8 @@ communications, and scheduling connected instead of splitting them across separa
   proposal draft.
 - Gives organizers, reviewers, submitters, and speakers scoped access through passwordless sign-in
   and invitations.
-- Assigns submissions for review one by one or evenly across a whole event, records scores and
+- Assigns submissions for blind review one by one or evenly across a whole event, with their uploaded
+  files and any typed or single-choice answers an organizer chose to share, records scores and
   comments, and publishes acceptance or decline decisions.
 - Turns accepted submissions into program items, then builds and publishes an agenda with room and
   speaker conflict checks.
