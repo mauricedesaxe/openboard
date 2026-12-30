@@ -2037,6 +2037,81 @@ a {
   font-size: 11px;
   text-transform: uppercase;
 }
+.assign-evenly {
+  margin-bottom: 32px;
+  border: 1px solid var(--ink);
+  padding: 22px 24px;
+}
+.assign-evenly > p {
+  max-width: 640px;
+  margin: 12px 0 20px;
+  color: rgba(27, 39, 36, 0.7);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.assign-evenly fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 0 0 24px;
+  border: 0;
+  padding: 0;
+}
+.assign-evenly legend {
+  margin-bottom: 12px;
+  padding: 0;
+  font: 500 11px "DM Mono";
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.assign-evenly fieldset label {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.assign-evenly-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0 24px;
+}
+.unassigned-count {
+  margin: 0 0 18px;
+  font-size: 14px;
+}
+.plan-loads {
+  width: 100%;
+  margin-bottom: 18px;
+  border-collapse: collapse;
+}
+.plan-loads th,
+.plan-loads td {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0 8px 12px;
+  text-align: right;
+}
+.plan-loads th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+.plan-loads thead th {
+  white-space: nowrap;
+  font: 500 11px "DM Mono";
+  text-transform: uppercase;
+}
+.plan-loads tbody th {
+  font-weight: 500;
+}
+.impact-dialog h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.impact-dialog-copy .plan-proposals {
+  max-height: 200px;
+  overflow-y: auto;
+}
 .review-proposal {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.75fr);
@@ -2163,6 +2238,21 @@ a {
 .publication-bar strong {
   display: block;
   margin-top: 8px;
+}
+.ticked-actions {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.ticked-actions select {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--ink);
+  padding: 12px;
+  background: var(--paper);
 }
 .own-review-section {
   margin-top: 70px;

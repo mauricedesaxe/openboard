@@ -8,9 +8,11 @@ export type ReviewWriteError =
   | "persistence_failed"
   | "published_outcome_exists"
   | "reviewer_is_author"
+  | "reviewer_unavailable"
   | "round_incomplete"
   | "round_not_closed"
   | "round_not_open"
+  | "stale_assignment_plan"
   | "stale_outcome"
   | "stale_queue"
   | "stale_reopen"
@@ -28,10 +30,14 @@ const conflictMessages: Record<
     "A round with published outcomes cannot be reopened.",
   reviewer_is_author:
     "People listed on a proposal cannot review it. Choose another reviewer.",
+  reviewer_unavailable:
+    "A chosen reviewer can no longer review for this event. Check your choice, then preview again.",
   round_incomplete:
     "Some active assignments have no review of the current proposal. Confirm to close anyway.",
   round_not_closed: "Close the review round before publishing decisions.",
   round_not_open: "The review round must be open for this action.",
+  stale_assignment_plan:
+    "Proposals, reviewers or assignments changed after this preview, so nobody was assigned. Preview again to see the current plan.",
   stale_outcome:
     "This proposal or its outcome changed, so nothing was saved. Check the current version, then choose again.",
   stale_queue:

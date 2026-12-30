@@ -11,6 +11,10 @@ import {
   updateServiceBlockSchema,
 } from "../shared/agendas";
 import {
+  previewAssignmentPlanSchema,
+  saveAssignmentPlanSchema,
+} from "../shared/assignment-plans";
+import {
   cfpDefinitionInputSchema,
   existingCfpDefinitionInputSchema,
   eventOptionNameSchema,
@@ -143,6 +147,10 @@ import {
   getOrganizerReviewBoard,
   listOwnReviewAssignments,
 } from "./reviews/board";
+import {
+  previewAssignmentPlan,
+  saveAssignmentPlan,
+} from "./reviews/bulk-assignment";
 import { reviewWriteFailure } from "./reviews/errors";
 import {
   assignReviewer,
@@ -1001,6 +1009,29 @@ export const appRouter = trpc.router({
           input.slug,
           input.submissionId,
           input.reviewerUserId,
+        );
+        if (!result.ok) throw reviewWriteFailure(result.error);
+        return result.value;
+      }),
+    // A mutation although it stores nothing: ticked ids can outgrow a query's address.
+    previewAssignmentPlan: authenticatedProcedure
+      .input(previewAssignmentPlanSchema)
+      .mutation(async ({ ctx, input }) => {
+        const result = await previewAssignmentPlan(
+          ctx.database,
+          ctx.userId,
+          input,
+        );
+        if (!result.ok) throw reviewWriteFailure(result.error);
+        return result.value;
+      }),
+    saveAssignmentPlan: authenticatedProcedure
+      .input(saveAssignmentPlanSchema)
+      .mutation(async ({ ctx, input }) => {
+        const result = await saveAssignmentPlan(
+          ctx.database,
+          ctx.userId,
+          input,
         );
         if (!result.ok) throw reviewWriteFailure(result.error);
         return result.value;

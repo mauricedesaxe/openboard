@@ -9,7 +9,8 @@ export function ImpactDialog({
   title,
 }: {
   children: ReactNode;
-  confirmLabel: string;
+  /** Left out when there is nothing to confirm. */
+  confirmLabel: string | undefined;
   onClose: () => void;
   onConfirm: () => void;
   title: string;
@@ -21,6 +22,8 @@ export function ImpactDialog({
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
+    // Opening focuses the first button, which scrolls long content past its start.
+    element?.scrollTo(0, 0);
     return () => element?.close();
   }, []);
 
@@ -38,18 +41,20 @@ export function ImpactDialog({
       <div className="impact-dialog-copy">{children}</div>
       <div className="impact-dialog-actions">
         <button className="text-button" onClick={onClose} type="button">
-          Cancel
+          {confirmLabel === undefined ? "Close" : "Cancel"}
         </button>
-        <button
-          className="primary-button"
-          onClick={() => {
-            onConfirm();
-            onClose();
-          }}
-          type="button"
-        >
-          {confirmLabel}
-        </button>
+        {confirmLabel !== undefined && (
+          <button
+            className="primary-button"
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            type="button"
+          >
+            {confirmLabel}
+          </button>
+        )}
       </div>
     </dialog>
   );
