@@ -49,6 +49,14 @@ export function databaseRacedBy(interleave: () => Promise<void>) {
             return target.batch(statements);
           };
         }
+        if (property === "prepare") {
+          return (query: string) => {
+            const statement = target.prepare(query);
+            return query.trimStart().startsWith("INSERT INTO reviewer_assign")
+              ? racedStatement(statement, interleave)
+              : statement;
+          };
+        }
         const value: unknown = Reflect.get(target, property, target);
         if (typeof value !== "function") return value;
         const bound: unknown = value.bind(target);
@@ -56,6 +64,21 @@ export function databaseRacedBy(interleave: () => Promise<void>) {
       },
     }),
   );
+}
+
+// Drizzle runs a single write as `prepare(query).bind(...values).run()`.
+function racedStatement(
+  statement: D1PreparedStatement,
+  interleave: () => Promise<void>,
+) {
+  return {
+    bind: (...values: unknown[]) => ({
+      run: async () => {
+        await interleave();
+        return statement.bind(...values).run();
+      },
+    }),
+  };
 }
 
 export async function versions(submissionId: SubmissionId) {

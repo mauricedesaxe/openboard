@@ -42,6 +42,7 @@ import {
   findOpenOrLatestReviewRound,
   isAuthor,
   isCounted,
+  hasStaleDecision,
   submissionIdsForCfp,
 } from "./review-state";
 
@@ -65,6 +66,7 @@ export async function getOrganizerReviewBoard(
       status: submissions.status,
       revision: submissions.revision,
       track: tracks.name,
+      trackId: tracks.id,
       decisionStatus: decisions.status,
       decisionRevision: decisions.revision,
       decisionSubmissionRevision: decisions.submissionRevision,
@@ -129,15 +131,13 @@ export async function getOrganizerReviewBoard(
       };
     }),
     submissions: submissionRows.map((submission, index) => {
-      const queued =
-        submission.decisionStatus === "accept_queued" ||
-        submission.decisionStatus === "decline_queued";
       return {
         id: submission.id,
         title: submission.title,
         abstract: submission.abstract,
         format: submission.format,
         track: submission.track,
+        trackId: submission.trackId,
         status: submission.status,
         revision: submission.revision,
         fileAnswers: fileRows.filter(
@@ -149,9 +149,7 @@ export async function getOrganizerReviewBoard(
         decision: {
           status: submission.decisionStatus,
           revision: submission.decisionRevision,
-          stale:
-            queued &&
-            submission.decisionSubmissionRevision !== submission.revision,
+          stale: hasStaleDecision(submission),
           cleared:
             submission.decisionStatus === "pending"
               ? (clearedRows.get(
