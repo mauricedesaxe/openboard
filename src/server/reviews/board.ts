@@ -45,6 +45,7 @@ import {
   hasStaleDecision,
   submissionIdsForCfp,
 } from "./review-state";
+import { listSharedAnswers } from "./shared-answers";
 
 export async function getOrganizerReviewBoard(
   database: Database,
@@ -385,10 +386,9 @@ export async function listOwnReviewAssignments(
     isNull(reviewerAssignments.revokedAt),
   );
   const rows = await selectOwnAssignments(database, userId, assigned);
-  const files = await listSubmissionFiles(
-    database,
-    assignedSubmissionIds(database, assigned),
-  );
+  const submissionIds = assignedSubmissionIds(database, assigned);
+  const sharedAnswers = await listSharedAnswers(database, submissionIds);
+  const files = await listSubmissionFiles(database, submissionIds);
   return rows.map((row) => ({
     assignmentId: row.assignmentId,
     roundState: row.published ? ("published-lock" as const) : row.roundStatus,
@@ -400,6 +400,7 @@ export async function listOwnReviewAssignments(
       abstract: row.abstract,
       format: row.format,
       track: row.track,
+      sharedAnswers: sharedAnswers.get(row.submissionId) ?? [],
       fileAnswers: files.filter(
         (file) => file.submissionId === row.submissionId,
       ),

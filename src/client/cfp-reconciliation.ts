@@ -199,6 +199,8 @@ export function describeCustomField(
       isImpossibleFileField(field) ? "no file type yet" : fileRuleLabel(field),
     );
   }
+  if (field.type !== "file" && field.sharedWithReviewers)
+    details.push("shown to reviewers");
   if (field.condition) {
     const { fieldKey, equals } = field.condition;
     const source = fields.find(({ key }) => key === fieldKey);

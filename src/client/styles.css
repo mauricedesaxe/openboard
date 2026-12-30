@@ -2142,6 +2142,28 @@ a {
   color: rgba(27, 39, 36, 0.7);
   line-height: 1.65;
 }
+.shared-answers {
+  display: grid;
+  gap: 18px;
+  max-width: 700px;
+  margin: 28px 0 0;
+  border-top: 1px solid var(--line);
+  padding-top: 22px;
+}
+.shared-answers dt {
+  font-size: 13px;
+  font-weight: 700;
+}
+.shared-answers dd {
+  margin: 4px 0 0;
+  color: rgba(27, 39, 36, 0.7);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.shared-answers + .submission-files {
+  margin-top: 28px;
+}
 .review-metrics {
   display: flex;
   flex-wrap: wrap;
@@ -2599,6 +2621,13 @@ a {
 .field-rules select {
   padding: 7px;
   background: var(--paper);
+}
+.field-rule-reviewers {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
 }
 .field-rule-hint {
   color: rgba(27, 39, 36, 0.62);
