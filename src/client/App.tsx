@@ -1,11 +1,4 @@
-import {
-  hashKey,
-  useMutation,
-  useMutationState,
-  useQuery,
-  useQueryClient,
-  type MutationKey,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   lazy,
   Suspense,
@@ -93,6 +86,10 @@ import {
   AssignmentList,
   PublicationSelection,
 } from "./ReviewControls";
+import {
+  ReviewMutationStatus,
+  type ReviewPageMode,
+} from "./ReviewMutationStatus";
 import { ReviewMetrics, SavedReviews } from "./SavedReviews";
 import { LeaveForSignIn, SignInRoute } from "./SignInPage";
 import { SubmissionFileLinks } from "./SubmissionFileLinks";
@@ -2434,7 +2431,6 @@ function SpeakerTasksPage() {
   );
 }
 
-type ReviewPageMode = "overview" | "assignments" | "decisions" | "my-reviews";
 type ReviewSort = "original" | "average-desc" | "average-asc";
 
 function ReviewPage() {
@@ -2443,44 +2439,6 @@ function ReviewPage() {
   const trpc = useTRPC();
   const event = useQuery(trpc.events.get.queryOptions({ slug }));
   const requestedPath = reviewPathFromLocation(location.pathname);
-  const mutationStatus = useReviewMutationStatus([
-    {
-      mutationKey: trpc.reviews.openRound.mutationKey(),
-      success: "Reviewing opened",
-    },
-    {
-      mutationKey: trpc.reviews.closeRound.mutationKey(),
-      success: "Reviewing closed",
-    },
-    {
-      mutationKey: trpc.reviews.reopenRound.mutationKey(),
-      success: "Round reopened",
-    },
-    {
-      mutationKey: trpc.reviews.assign.mutationKey(),
-      success: "Reviewer assigned",
-    },
-    {
-      mutationKey: trpc.reviews.saveAssignmentPlan.mutationKey(),
-      success: "Reviewers assigned",
-    },
-    {
-      mutationKey: trpc.reviews.revokeAssignment.mutationKey(),
-      success: "Assignment revoked",
-    },
-    {
-      mutationKey: trpc.decisions.queue.mutationKey(),
-      success: "Outcome queued",
-    },
-    {
-      mutationKey: trpc.decisions.publish.mutationKey(),
-      success: "Decisions published",
-    },
-    {
-      mutationKey: trpc.reviews.save.mutationKey(),
-      success: "Review saved",
-    },
-  ]);
 
   if (event.isPending) return <FullPageStatus label="Opening review board" />;
   if (event.isError) {
@@ -2501,10 +2459,7 @@ function ReviewPage() {
 
   return (
     <>
-      <MutationStatus
-        error={mutationStatus.error}
-        success={mutationStatus.success}
-      />
+      <ReviewMutationStatus mode={mode} />
       {mode === "my-reviews" ? (
         <ReviewerAssignments permissions={event.data.permissions} slug={slug} />
       ) : (
@@ -2516,62 +2471,6 @@ function ReviewPage() {
       )}
     </>
   );
-}
-
-function useReviewMutationStatus(
-  entries: Array<{ mutationKey: MutationKey; success: string }>,
-): { error?: string; success?: string } {
-  const [mountedAt] = useState(Date.now);
-  const [expiredAttempt, setExpiredAttempt] = useState<number>();
-  const attempts = useMutationState<{
-    mutationKey: MutationKey;
-    status: "idle" | "pending" | "success" | "error";
-    submittedAt: number;
-    error: string | null;
-  }>({
-    filters: {
-      predicate: (mutation) =>
-        entries.some(
-          (entry) =>
-            hashKey(entry.mutationKey) ===
-            hashKey(mutation.options.mutationKey ?? []),
-        ),
-    },
-    select: (mutation) => ({
-      mutationKey: mutation.options.mutationKey ?? [],
-      status: mutation.state.status,
-      submittedAt: mutation.state.submittedAt,
-      error:
-        mutation.state.error instanceof Error
-          ? mutation.state.error.message
-          : null,
-    }),
-  });
-  const latest = attempts
-    .filter((attempt) => attempt.submittedAt >= mountedAt)
-    .toSorted((left, right) => right.submittedAt - left.submittedAt)[0];
-  const entry = latest
-    ? entries.find(
-        (candidate) =>
-          hashKey(candidate.mutationKey) === hashKey(latest.mutationKey),
-      )
-    : undefined;
-  useEffect(() => {
-    if (latest?.status !== "success") return;
-    const timer = window.setTimeout(
-      () => setExpiredAttempt(latest.submittedAt),
-      4_000,
-    );
-    return () => window.clearTimeout(timer);
-  }, [latest]);
-  if (latest?.status === "error") {
-    return { error: latest.error ?? "The action could not be completed." };
-  }
-  return latest?.status === "success" &&
-    latest.submittedAt !== expiredAttempt &&
-    entry
-    ? { success: entry.success }
-    : {};
 }
 
 function reviewPathFromLocation(pathname: string): ReviewPath {

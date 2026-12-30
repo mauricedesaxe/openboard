@@ -33,6 +33,12 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
     { slug, name: "City life" },
     idSchema,
   );
+  const food = await mutate(
+    page.request,
+    "tracks.create",
+    { slug, name: "Food" },
+    idSchema,
+  );
   const cfp = await mutate(
     page.request,
     "cfps.createDraft",
@@ -71,7 +77,12 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
     "invitations.accept",
     z.object({ secret: z.string() }).parse(await invitation.json()),
   );
-  const submit = async (author: Page, title: string, email: string) =>
+  const submit = async (
+    author: Page,
+    title: string,
+    email: string,
+    trackId = track.id,
+  ) =>
     mutate(
       author.request,
       "submissions.submit",
@@ -83,7 +94,7 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
         title,
         abstract: `${title}, told by the people who do it.`,
         format: "Talk",
-        trackId: track.id,
+        trackId,
         proposedSpeakers: [{ name: "Robin Speaker", email }],
         customAnswers: {},
       },
@@ -94,11 +105,26 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
   const rowing = await submit(colleaguePage, "Rowing at dawn", colleague);
   await submit(colleaguePage, "Harbour lights", colleague);
 
+  const kitchens = await submit(
+    colleaguePage,
+    "Dock kitchens",
+    colleague,
+    food.id,
+  );
+  await mutate(colleaguePage.request, "submissions.withdrawOwn", {
+    submissionId: kitchens.id,
+  });
+
   await page.goto(`/events/${slug}/review/assignments`);
   await expect(
     page.getByText("3 active proposals have no reviewer."),
   ).toBeVisible();
   const form = page.getByRole("form", { name: "Assign evenly" });
+  // Food has only a withdrawn proposal, so a plan for it would cover nothing.
+  await expect(form.getByLabel("Track").getByRole("option")).toHaveText([
+    "All tracks",
+    "City life",
+  ]);
   await form.getByLabel(organizer).check();
   await form.getByLabel("Reviews per proposal").fill("1");
   await form.getByRole("button", { name: "Preview plan" }).click();
@@ -120,7 +146,8 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
     reviewerUserId: await signedInUserId(page.request),
   });
   await dialog.getByRole("button", { name: "Assign 2 reviews" }).click();
-  await expect(page.getByRole("alert")).toContainText("nobody was assigned");
+  await expect(form.getByRole("alert")).toContainText("nobody was assigned");
+  await expect(page.getByRole("alert")).toHaveCount(1);
   await expect(
     page.getByText("2 active proposals have no reviewer."),
   ).toBeVisible();
@@ -132,19 +159,46 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
     page.getByText("1 active proposal has no reviewer."),
   ).toBeVisible();
 
-  await page.getByLabel("Tick Night ferries").check();
-  await page.getByLabel("Tick Harbour lights").check();
+  const tides = await submit(page, "Tide tables", organizer);
+  await page.reload();
+  for (const title of ["Night ferries", "Harbour lights", "Tide tables"]) {
+    await page.getByLabel(`Tick to assign together: ${title}`).check();
+  }
   const bar = page.getByRole("region", { name: "Ticked proposals" });
   await bar
     .getByLabel("Reviewer for ticked proposals")
     .selectOption({ label: colleague });
   await bar.getByRole("button", { name: "Preview", exact: true }).click();
-  await expect(dialog.getByRole("listitem")).toHaveText(
+  await mutate(page.request, "reviews.assign", {
+    slug,
+    submissionId: tides.id,
+    reviewerUserId: await signedInUserId(colleaguePage.request),
+  });
+  await dialog.getByRole("button", { name: "Assign 2 reviews" }).click();
+  await expect(bar.getByRole("alert")).toContainText("nobody was assigned");
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await bar.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(dialog.getByRole("listitem")).toHaveText([
     "Harbour lights · listed on this proposal",
-  );
+    "Tide tables · already assigned",
+  ]);
   await dialog.getByRole("button", { name: "Assign 1 review" }).click();
   await expect(
     page.getByText("Every active proposal has a reviewer."),
   ).toBeVisible();
   await expect(bar).toBeHidden();
+
+  await page.getByLabel("Tick to assign together: Night ferries").check();
+  await bar
+    .getByLabel("Reviewer for ticked proposals")
+    .selectOption({ label: organizer });
+  await mutate(page.request, "reviews.openRound", { slug });
+  await mutate(page.request, "reviews.closeRound", {
+    slug,
+    allowMissingReviews: true,
+  });
+  await bar.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Refused plan" }).getByRole("alert"),
+  ).toContainText("must be open");
 });

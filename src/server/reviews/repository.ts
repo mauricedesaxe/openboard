@@ -166,7 +166,7 @@ async function findActiveAssignment(
     )
     .limit(1);
   if (!assignment) return undefined;
-  // Only assignReviewer stores assignments, under the ids it issues.
+  // This server issues the id of every assignment it stores.
   const id = assignment.id as ReviewerAssignmentId;
   return { id, author: assignment.author };
 }

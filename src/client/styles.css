@@ -2042,7 +2042,7 @@ a {
   border: 1px solid var(--ink);
   padding: 22px 24px;
 }
-.assign-evenly > p {
+.assign-evenly > p:not(.form-error) {
   max-width: 640px;
   margin: 12px 0 20px;
   color: rgba(27, 39, 36, 0.7);
@@ -2238,6 +2238,15 @@ a {
 .publication-bar strong {
   display: block;
   margin-top: 8px;
+}
+.publication-bar:has(.form-error) {
+  flex-wrap: wrap;
+}
+.publication-bar .form-error {
+  margin: 0;
+}
+.ticked-actions + .form-error {
+  flex-basis: 100%;
 }
 .ticked-actions {
   min-width: 0;

@@ -32,14 +32,27 @@ export function useAssignmentPlan(slug: string, refresh: () => Promise<void>) {
       },
     }),
   );
+  const refused = [preview, save].find(({ isError }) => isError);
+  const clearRefusal = () => {
+    preview.reset();
+    save.reset();
+  };
   return {
     busy: preview.isPending || save.isPending,
-    previewError: preview.error?.message,
-    preview: (request: AssignmentRequest) =>
+    /** Why the last plan was refused, and which control asked for it. */
+    refusal: refused?.error &&
+      refused.variables && {
+        kind: refused.variables.request.kind,
+        message: refused.error.message,
+      },
+    clearRefusal,
+    preview: (request: AssignmentRequest) => {
+      clearRefusal();
       preview.mutate(
         { slug, request },
         { onSuccess: (result) => setShown({ ...result, request }) },
-      ),
+      );
+    },
     shown,
     dismiss: () => setShown(undefined),
     confirm: () => {
@@ -54,7 +67,10 @@ export function useAssignmentPlan(slug: string, refresh: () => Promise<void>) {
         else next.delete(submissionId);
         return next;
       }),
-    clearTicks: () => setTicked(new Set()),
+    clearTicks: () => {
+      clearRefusal();
+      setTicked(new Set());
+    },
   };
 }
 

@@ -133,30 +133,31 @@ export async function previewAssignmentPlan(
     request,
   );
   if (!planned.ok) return planned;
-  const { plan } = planned.value;
+  const { plan, round } = planned.value;
   const [reviewers, proposals] = await Promise.all([
     labels(
       database,
-      sql`SELECT id, COALESCE(NULLIF(name, ''), email) AS label FROM user`,
+      sql`SELECT id, COALESCE(NULLIF(name, ''), email) AS label FROM user WHERE`,
       plan.reviewers.map(({ reviewerUserId }) => reviewerUserId),
     ),
     labels(
       database,
-      sql`SELECT id, title AS label FROM submissions`,
+      // A ticked id can come from another event, whose titles are not this organizer's to read.
+      sql`SELECT id, title AS label FROM submissions WHERE cfp_id = ${round.cfpId} AND`,
       [...plan.short, ...plan.skipped].map((proposal) => proposal.submissionId),
     ),
   ]);
   return { ok: true as const, value: { plan, reviewers, proposals } };
 }
 
-/** Names the listed ids through one JSON parameter, whatever their number. */
+/** Completes a selection ending in WHERE or AND with the ids, in one JSON parameter for any number. */
 async function labels(
   database: Database,
   selection: SQL,
   ids: string[],
 ): Promise<Record<string, string>> {
   const rows = await database.all<{ id: string; label: string }>(
-    sql`${selection} WHERE id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+    sql`${selection} id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
   );
   return Object.fromEntries(rows.map(({ id, label }) => [id, label]));
 }

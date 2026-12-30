@@ -173,6 +173,23 @@ test("assigns one reviewer to every ticked proposal they may review", async () =
     { submissionId: gone, reason: "unavailable" },
   ]);
   expect(proposals[own]).toBe("Session 001");
+
+  // Repairs a leak: a ticked id from another event came back with its title.
+  const elsewhere = await eventWithReviewers("bulk-elsewhere", []);
+  const foreign = await submit(
+    elsewhere.applicant.cookie,
+    proposalInput(elsewhere.event, 6),
+  );
+  const probe = await preview(
+    event.slug,
+    { ...request, submissionIds: [foreign] },
+    event.ownerCookie,
+  );
+  expect(probe.plan.skipped).toEqual([
+    { submissionId: foreign, reason: "unavailable" },
+  ]);
+  expect(probe.proposals).toEqual({});
+
   await mutate(
     "reviews.saveAssignmentPlan",
     { slug: event.slug, request, plan },

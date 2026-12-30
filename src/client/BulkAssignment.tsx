@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import {
   MAX_REVIEWS_PER_PROPOSAL,
   type AssignmentPlan,
+  type AssignmentRequest,
 } from "../shared/assignment-plans";
 import type { TrackId } from "../shared/cfps";
 import type { UserId } from "../shared/events";
@@ -40,29 +41,62 @@ export function BulkAssignment({
   reviewers: Reviewer[];
   roundIsClosed: boolean;
 }) {
-  if (mode !== "assignments" || roundIsClosed) return children;
+  if (mode !== "assignments") return children;
+  const active = roundIsClosed
+    ? []
+    : proposals.filter(({ status }) => status === "active");
+  const ticked = active.filter(({ id }) => plan.ticked.has(id));
+  const canAssignEvenly = reviewers.length > 0 && active.length > 0;
+  // The change that refused a plan can also take away the control that asked for it.
+  const controlIsGone =
+    plan.refusal?.kind === "even" ? !canAssignEvenly : ticked.length === 0;
   return (
     <>
       <AssignmentPlanDialog plan={plan} />
-      {reviewers.length > 0 && proposals.length > 0 && (
-        <AssignEvenly plan={plan} proposals={proposals} reviewers={reviewers} />
+      {canAssignEvenly && (
+        <AssignEvenly plan={plan} proposals={active} reviewers={reviewers} />
       )}
-      {plan.previewError && (
-        <p className="form-error" role="alert">
-          {plan.previewError}
-        </p>
-      )}
-      <UnassignedCount proposals={proposals} />
+      <UnassignedCount proposals={active} />
       {children}
-      <TickedBar plan={plan} proposals={proposals} reviewers={reviewers} />
+      {ticked.length > 0 && (
+        <TickedBar plan={plan} reviewers={reviewers} ticked={ticked} />
+      )}
+      {plan.refusal && controlIsGone && (
+        <section aria-label="Refused plan" className="publication-bar">
+          <Refusal kind={plan.refusal.kind} plan={plan} />
+          <button
+            className="text-button"
+            onClick={plan.clearRefusal}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </section>
+      )}
     </>
   );
 }
 
+function Refusal({
+  kind,
+  plan,
+}: {
+  kind: AssignmentRequest["kind"];
+  plan: AssignmentPlanState;
+}) {
+  if (plan.refusal?.kind !== kind) return null;
+  return (
+    <p className="form-error" role="alert">
+      {plan.refusal.message}
+    </p>
+  );
+}
+
 function UnassignedCount({ proposals }: { proposals: BoardProposal[] }) {
-  const active = proposals.filter(({ status }) => status === "active");
-  if (active.length === 0) return null;
-  const without = active.filter(({ review }) => review.assigned === 0).length;
+  if (proposals.length === 0) return null;
+  const without = proposals.filter(
+    ({ review }) => review.assigned === 0,
+  ).length;
   return (
     <p className="unassigned-count">
       {without === 0 ? (
@@ -91,6 +125,11 @@ function AssignEvenly({
     String(DEFAULT_REVIEWS_PER_PROPOSAL),
   );
   const [trackId, setTrackId] = useState("");
+  const tracks = new Map(
+    proposals.map((proposal) => [proposal.trackId, proposal.track]),
+  );
+  // The chosen track can lose its last active proposal while the page is open.
+  const track = tracks.has(trackId) ? trackId : "";
   const chosen = reviewers.filter(({ id }) => picked.has(id));
   return (
     <form
@@ -99,7 +138,7 @@ function AssignEvenly({
       onSubmit={(event) => {
         event.preventDefault();
         // The options hold only track ids from the board.
-        const chosenTrack = trackId as TrackId;
+        const chosenTrack = track as TrackId;
         plan.preview({
           kind: "even",
           reviewerUserIds: chosen.map(
@@ -107,7 +146,7 @@ function AssignEvenly({
             ({ id }) => id as UserId,
           ),
           reviewsPerProposal: Number(reviewsPerProposal),
-          trackId: trackId === "" ? null : chosenTrack,
+          trackId: track === "" ? null : chosenTrack,
         });
       }}
     >
@@ -134,11 +173,7 @@ function AssignEvenly({
             value={reviewsPerProposal}
           />
         </Field>
-        <TrackChoice
-          onChange={setTrackId}
-          proposals={proposals}
-          trackId={trackId}
-        />
+        <TrackChoice onChange={setTrackId} trackId={track} tracks={tracks} />
       </div>
       <button
         className="primary-button"
@@ -150,6 +185,7 @@ function AssignEvenly({
       {chosen.length === 0 && (
         <p className="field-hint">Choose at least one reviewer to preview.</p>
       )}
+      <Refusal kind="even" plan={plan} />
     </form>
   );
 }
@@ -187,16 +223,13 @@ function ReviewerChoice({
 
 function TrackChoice({
   onChange,
-  proposals,
   trackId,
+  tracks,
 }: {
   onChange: (trackId: string) => void;
-  proposals: BoardProposal[];
   trackId: string;
+  tracks: ReadonlyMap<string, string>;
 }) {
-  const tracks = new Map(
-    proposals.map((proposal) => [proposal.trackId, proposal.track]),
-  );
   return (
     <Field label="Track" name="assignment-track">
       <select
@@ -225,7 +258,7 @@ export function TickProposal({
   return (
     <label className="publication-selection">
       <input
-        aria-label={`Tick ${proposal.title}`}
+        aria-label={`Tick to assign together: ${proposal.title}`}
         checked={plan.ticked.has(proposal.id)}
         onChange={(event) => plan.tick(proposal.id, event.target.checked)}
         type="checkbox"
@@ -237,20 +270,15 @@ export function TickProposal({
 
 function TickedBar({
   plan,
-  proposals,
   reviewers,
+  ticked,
 }: {
   plan: AssignmentPlanState;
-  proposals: BoardProposal[];
   reviewers: Reviewer[];
+  ticked: BoardProposal[];
 }) {
   const [reviewerId, setReviewerId] = useState("");
-  // A ticked proposal can leave the board or be withdrawn while the page is open.
-  const ticked = proposals.filter(
-    ({ id, status }) => status === "active" && plan.ticked.has(id),
-  );
   const reviewer = reviewers.find(({ id }) => id === reviewerId);
-  if (ticked.length === 0) return null;
   return (
     <section aria-label="Ticked proposals" className="publication-bar">
       <strong>
@@ -292,6 +320,7 @@ function TickedBar({
           Clear ticks
         </button>
       </div>
+      <Refusal kind="ticked" plan={plan} />
     </section>
   );
 }
@@ -363,8 +392,8 @@ function ShortProposals({
   if (short.length === 0) {
     return (
       <p>
-        Every proposal in this plan has {wanted} {pluralize(wanted, "reviewer")}{" "}
-        or more.
+        No proposal in this plan has fewer than {wanted}{" "}
+        {pluralize(wanted, "reviewer")}.
       </p>
     );
   }
