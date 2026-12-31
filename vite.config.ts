@@ -9,7 +9,9 @@ export default defineConfig(({ mode }) => ({
       mode === "e2e"
         ? {
             configPath: "./wrangler.e2e.jsonc",
-            persistState: { path: ".wrangler/e2e-final" },
+            persistState: {
+              path: process.env.E2E_STATE_FOLDER ?? ".wrangler/e2e-final",
+            },
           }
         : {},
     ),

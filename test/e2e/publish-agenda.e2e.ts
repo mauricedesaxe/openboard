@@ -1,5 +1,6 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
+import { queueAcceptance } from "./agenda-support";
 import {
   mutate,
   query,
@@ -7,6 +8,9 @@ import {
   signIn,
   signedInUserId,
 } from "./support";
+
+// Intent: a placement an organizer publishes reaches every public agenda view,
+// and the editor keeps their work while they correct it (#53).
 
 test.setTimeout(60_000);
 
@@ -490,22 +494,32 @@ test("publishes a working placement to every public agenda view", async ({
   await expect(
     inspector.getByRole("heading", { name: "New service block" }),
   ).toBeVisible();
-  let invalidDraftRequests = 0;
+  const sentDrafts: { endsAtLocal: string }[] = [];
   await page.route("**/api/trpc/agendas.updateService**", async (route) => {
-    invalidDraftRequests += 1;
+    // A batch of one call, whose input carries the draft's end.
+    const calls = route.request().postDataJSON() as Record<
+      string,
+      { endsAtLocal: string }
+    >;
+    sentDrafts.push(...Object.values(calls));
     await route.continue();
   });
+  await page.clock.install();
   await inspector.getByLabel("Starts").fill("2028-08-13T11:00");
   await inspector.getByLabel("Ends").fill("2028-08-13T10:00");
   await expect(inspector.getByText("End must be after start.")).toBeVisible();
   await expect(
     inspector.getByRole("button", { name: "Save changes" }),
   ).toBeDisabled();
-  await page.waitForTimeout(500);
-  expect(invalidDraftRequests).toBe(0);
+  // Past the editor's autosave delay, so an invalid draft would be sent first.
+  await page.clock.runFor(1_000);
+  expect(sentDrafts.length).toBe(0);
   await inspector.getByLabel("Ends").fill("2028-08-13T12:00");
   await expect(inspector.getByText("End must be after start.")).toHaveCount(0);
-  await expect.poll(() => invalidDraftRequests).toBeGreaterThan(0);
+  await expect.poll(() => sentDrafts.length).toBeGreaterThan(0);
+  expect(sentDrafts.map(({ endsAtLocal }) => endsAtLocal)).not.toContain(
+    "2028-08-13T10:00",
+  );
   await page.unroute("**/api/trpc/agendas.updateService**");
 
   let failServiceSave = true;
@@ -535,6 +549,11 @@ test("publishes a working placement to every public agenda view", async ({
   await expect(page).toHaveURL(new RegExp(`item=${String(firstPlacement.id)}`));
 
   await inspector.getByRole("button", { name: "Return to unplaced" }).click();
+  // The server's answer adds this notice above the calendar, which moves both
+  // ends of the drag measured below.
+  await expect(
+    page.getByText("Program item returned to unplaced"),
+  ).toBeVisible();
   const unplacedPaletteItem = page.locator(".agenda-palette-item", {
     hasText: "A browser-built agenda",
   });
@@ -632,19 +651,6 @@ test("publishes a working placement to every public agenda view", async ({
   expect(pageErrors).toEqual([]);
   expect(firstPlacement.id).toBeTruthy();
 });
-
-async function queueAcceptance(
-  request: APIRequestContext,
-  slug: string,
-  submissionId: unknown,
-) {
-  await mutate(request, "decisions.queue", {
-    slug,
-    submissionId,
-    status: "accept_queued",
-    ...(await reviewVersions(request, slug, submissionId)),
-  });
-}
 
 async function publishAgenda(page: Parameters<typeof signIn>[0]) {
   await expect(

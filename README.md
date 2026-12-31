@@ -42,7 +42,7 @@ application.
 
 ## Local development
 
-Requirements: Node 22 and the pnpm version pinned in `package.json`.
+Requirements: Node 22, at least 22.22, and the pnpm version pinned in `package.json`.
 
 1. Run `pnpm install`.
 2. Copy `.dev.vars.example` to `.dev.vars` and replace the authentication secret.

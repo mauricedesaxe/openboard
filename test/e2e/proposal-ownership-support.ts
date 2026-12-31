@@ -8,12 +8,13 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { stateFolder } from "./state-folder";
 import { createOpenCfp, signIn } from "./support";
 
 const outline = "test/fixtures/outline.pdf";
 
 function readDatabase<Row>(query: string, ...values: string[]): Row[] {
-  const folder = ".wrangler/e2e-final/v3/d1/miniflare-D1DatabaseObject";
+  const folder = `${stateFolder()}/v3/d1/miniflare-D1DatabaseObject`;
   const file = readdirSync(folder).find(
     (name) => name.endsWith(".sqlite") && name !== "metadata.sqlite",
   );
