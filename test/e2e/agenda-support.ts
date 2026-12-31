@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 
+import { stateFolder } from "./state-folder";
 import {
   mutate,
   query,
@@ -350,10 +351,9 @@ export async function moveElsewhere(
 export async function runSql(command: string) {
   const { stdout } = await promisify(execFile)("pnpm", [
     ..."exec wrangler d1 execute openboard-e2e --local".split(" "),
-    ..."--persist-to .wrangler/e2e-final --config wrangler.e2e.jsonc".split(
-      " ",
-    ),
-    "--json",
+    "--persist-to",
+    stateFolder(),
+    ..."--config wrangler.e2e.jsonc --json".split(" "),
     "--command",
     command,
   ]);
