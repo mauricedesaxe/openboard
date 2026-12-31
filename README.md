@@ -55,7 +55,8 @@ never emitted by preview or production configurations.
 ## Checks
 
 Run `pnpm check` to execute formatting, linting, type checking, isolated D1 tests, and the Worker
-and SPA build.
+and SPA build. On Linux the D1 tests keep their databases in memory. Set `TMPDIR` to choose another
+folder.
 
 Production requires `APP_ENV=production`, an HTTPS `APP_URL`, a random `BETTER_AUTH_SECRET`, and an
 explicit email transport. The deployment workflow requires `PRODUCTION_BETTERSTACK_SOURCE_TOKEN`

@@ -76,6 +76,7 @@ export default defineConfig(async () => {
       }),
     ],
     test: {
+      globalSetup: ["./test/keep-databases-in-memory.ts"],
       setupFiles: ["./test/apply-migrations.ts"],
     },
   };
