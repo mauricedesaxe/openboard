@@ -169,6 +169,10 @@ test("previews, refuses and saves reviewer assignments for many proposals", asyn
     .getByLabel("Reviewer for ticked proposals")
     .selectOption({ label: colleague });
   await bar.getByRole("button", { name: "Preview", exact: true }).click();
+  // The other assignment must come after this plan is made, or the plan includes it.
+  await expect(
+    dialog.getByRole("heading", { name: "Assign 2 reviews?" }),
+  ).toBeVisible();
   await mutate(page.request, "reviews.assign", {
     slug,
     submissionId: tides.id,
