@@ -39,7 +39,11 @@ for (const { network, delayMs } of [
       .getByRole("main")
       .getByRole("link", { name: "Quiet Board" })
       .click();
-    await page.getByRole("link", { name: "Team", exact: true }).click();
+    // The pending invitation joins the link's name once the event's counts load.
+    await page
+      .getByRole("navigation", { name: "Quiet Board navigation" })
+      .getByRole("link", { name: /^Team/ })
+      .click();
     await expect(page.getByText(invited)).toBeVisible();
 
     if (delayMs) {
