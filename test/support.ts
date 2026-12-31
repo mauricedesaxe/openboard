@@ -1,13 +1,6 @@
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect } from "vitest";
 import { z } from "zod";
-
-import type { Environment } from "../src/server/environment";
-import handler from "../src/worker";
 
 export const testEnvironment = env as unknown as {
   DB: D1Database;
@@ -120,14 +113,12 @@ export async function callTrpc(
   headers.set("Content-Type", "application/json");
   if (cookie) headers.set("Cookie", cookie);
 
-  const path =
-    type === "query"
-      ? input === undefined
-        ? `/api/trpc/${procedure}`
-        : `/api/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify(input))}`
-      : `/api/trpc/${procedure}`;
-  const response = await handlerFetch(
-    path,
+  const search =
+    type === "query" && input !== undefined
+      ? `?input=${encodeURIComponent(JSON.stringify(input))}`
+      : "";
+  const response = await workerFetch(
+    `/api/trpc/${procedure}${search}`,
     type === "query"
       ? { method: "GET", headers }
       : {
@@ -184,29 +175,6 @@ export async function changeAgendaItem(
   if (changed.status !== 200) {
     throw new Error(`${procedure} answered ${changed.status}.`);
   }
-}
-
-/**
- * Calls the handler without the test pool's service entry, where each request in
- * a file takes longer than the one before, until long files time out. That entry
- * also decodes compressed answers, so requests for files and feeds still use it.
- */
-async function handlerFetch(
-  path: string,
-  init: RequestInit,
-): Promise<Response> {
-  const context = createExecutionContext();
-  const response = await handler.fetch(
-    // Only an arriving request has Cloudflare's connection details, which OpenBoard never reads.
-    new Request(`https://localhost${path}`, init) as Parameters<
-      typeof handler.fetch
-    >[0],
-    // wrangler.test.jsonc gives the tests the worker's own bindings.
-    env as unknown as Environment,
-    context,
-  );
-  await waitOnExecutionContext(context);
-  return response;
 }
 
 export function workerFetch(
