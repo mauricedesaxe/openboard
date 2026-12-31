@@ -10,6 +10,9 @@ import listPlugin from "@fullcalendar/list";
 import momentTimezonePlugin from "@fullcalendar/moment-timezone";
 import FullCalendar from "@fullcalendar/react";
 import timeGridPlugin from "@fullcalendar/timegrid";
+// Not the global React.CSSProperties: FullCalendar's Preact types declare that
+// global too, and file order decides which one TypeScript 7 uses.
+import type { CSSProperties } from "react";
 
 import {
   addDays,
@@ -201,7 +204,8 @@ function AgendaEventCard({
       data-agenda-item={info.event.id}
       className={`agenda-calendar-card${compact ? " is-compact" : ""}${info.event.id === selectedId ? " is-selected" : ""}${item.canceled ? " is-canceled" : ""}`}
       style={
-        { "--track-color": trackColor(item.trackName) } as React.CSSProperties
+        // React's style type omits CSS custom properties, but React sets them.
+        { "--track-color": trackColor(item.trackName) } as CSSProperties
       }
     >
       <strong>{info.event.title}</strong>
