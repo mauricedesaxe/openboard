@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { expect, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { z } from "zod";
 
 import { stateFolder } from "./state-folder";
@@ -272,12 +277,7 @@ export async function acceptedSession(
     slug,
     allowMissingReviews: true,
   });
-  await mutate(page.request, "decisions.queue", {
-    slug,
-    submissionId: submission.id,
-    status: "accept_queued",
-    ...(await reviewVersions(page.request, slug, submission.id)),
-  });
+  await queueAcceptance(page.request, slug, submission.id);
   await mutate(page.request, "decisions.publish", {
     slug,
     selections: [
@@ -289,6 +289,19 @@ export async function acceptedSession(
     ],
   });
   return placeSession(page, slug);
+}
+
+export async function queueAcceptance(
+  request: APIRequestContext,
+  slug: string,
+  submissionId: unknown,
+) {
+  await mutate(request, "decisions.queue", {
+    slug,
+    submissionId,
+    status: "accept_queued",
+    ...(await reviewVersions(request, slug, submissionId)),
+  });
 }
 
 /** Places the first unplaced session. */
