@@ -1999,6 +1999,7 @@ a {
 }
 .review-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 .review-sort {
@@ -2031,6 +2032,9 @@ a {
   padding: 12px 0;
   border-bottom: 1px solid rgba(27, 39, 36, 0.35);
   font-size: 12px;
+}
+.reviewer-progress-row span {
+  overflow-wrap: anywhere;
 }
 .reviewer-progress-row strong {
   font-family: "DM Mono";
@@ -2117,6 +2121,11 @@ a {
   grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.75fr);
   border: 1px solid var(--ink);
   background: rgba(255, 255, 255, 0.2);
+  overflow-wrap: anywhere;
+}
+/* A button that may break anywhere shrinks beside a long reviewer address until its label splits. */
+.review-proposal button {
+  overflow-wrap: normal;
 }
 .review-proposal-overview {
   grid-template-columns: 1fr;
@@ -3207,7 +3216,7 @@ a {
     gap: 6px;
   }
   .review-proposal {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .review-proposal-copy {
     border-right: 0;
