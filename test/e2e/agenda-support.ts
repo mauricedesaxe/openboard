@@ -6,6 +6,7 @@ import {
   type APIRequestContext,
   type Locator,
   type Page,
+  type Response,
 } from "@playwright/test";
 import { z } from "zod";
 
@@ -147,6 +148,32 @@ export async function hold(
     await (response ? route.fulfill({ response }) : route.continue());
   });
   return { now: () => now(), started };
+}
+
+/**
+ * Resolves once the page's first read of its working agenda after the next answer to one kind of request
+ * has succeeded and arrived whole. A read started before that answer may hold the version from before.
+ */
+export async function reloadAfter(page: Page, procedure: string) {
+  let answered = false;
+  const onResponse = (response: Response) => {
+    if (requestsOf(procedure).test(response.url())) answered = true;
+  };
+  page.on("response", onResponse);
+  try {
+    const reload = await page.waitForEvent(
+      "request",
+      (request) =>
+        answered && requestsOf("agendas.working").test(request.url()),
+    );
+    const response = await reload.response();
+    expect(response?.ok(), "The page's reload of the agenda failed.").toBe(
+      true,
+    );
+    await response?.finished();
+  } finally {
+    page.off("response", onResponse);
+  }
 }
 
 /** Lets the next request of one kind reach the server, then drops its answer. */
