@@ -19,6 +19,7 @@ import {
   publishButton,
   publishedRevision,
   publishedTitles,
+  reloadAfter,
   retryButton,
   secondOrganizer,
   storedAgenda,
@@ -226,9 +227,12 @@ test("retries the current draft and asks before replacing someone else's change"
   await expect(inspector(page).getByText("Yours: My words")).toBeVisible();
   expect(await titles(page, slug)).toEqual(["Their words"]);
 
+  // The page reads the agenda again after saving; the next change must come after that read.
+  const reloaded = reloadAfter(page, "agendas.updateService");
   await inspector(page)
     .getByRole("button", { name: "Save my changes" })
     .click();
+  await reloaded;
   await expect.poll(() => titles(page, slug)).toEqual(["My words"]);
   // The time was theirs alone, so it stays.
   expect((await onlyItem(page, slug)).startsAtLocal).toBe(`${day}T08:00`);
